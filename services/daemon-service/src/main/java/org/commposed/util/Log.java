@@ -40,13 +40,18 @@ public class Log {
      */
     public static boolean muted = false;
 
-    /** Release builds compile this false so every helper below is a no-op. */
+    /**
+     * Release builds compile this false so verbose, debug, and info helpers are no-ops.
+     * Error and fatal lines stay, including when {@link #muted} is set.
+     */
     private static final boolean ENABLED = org.commposed.daemonservice.BuildConfig.DEBUG;
 
     public static void println(int priority, String tag, String msg) {
-        if (!ENABLED) return;
-        // Respect the muted flag for everything except ERROR/ASSERT
-        if (muted && priority < android.util.Log.ERROR) return;
+        if (priority >= android.util.Log.ERROR) {
+            android.util.Log.println(priority, tag, msg);
+            return;
+        }
+        if (!ENABLED || muted) return;
         android.util.Log.println(priority, tag, msg);
     }
 
@@ -106,12 +111,10 @@ public class Log {
     }
 
     public static void e(String tag, String msg) {
-        if (!ENABLED) return;
         android.util.Log.e(tag, msg);
     }
 
     public static void e(String tag, String msg, Throwable tr) {
-        if (!ENABLED) return;
         android.util.Log.e(tag, msg, tr);
     }
 }

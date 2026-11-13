@@ -59,7 +59,10 @@ object SystemServerService : Binder(), IBinder.DeathRecipient {
   private var proxyServiceName: String? = null
   private var originService: IBinder? = null
 
-  var systemServerRequested = false
+  @Volatile private var requestedPid = -1
+
+  val systemServerRequested: Boolean
+    get() = FrameworkService.hasRegister(1000, requestedPid)
 
   fun registerProxyService(serviceName: String) {
     // Register as the service name early to setup an IPC for `system_server`.
@@ -110,7 +113,7 @@ object SystemServerService : Binder(), IBinder.DeathRecipient {
     // system_server while no module hooking the system ever loaded, which sends a reader looking
     // at their module instead of at the injection.
     if (!FrameworkService.registerHeartBeat(uid, pid, processName, processLifeToken)) return null
-    systemServerRequested = true
+    requestedPid = pid
     return FrameworkService
   }
 

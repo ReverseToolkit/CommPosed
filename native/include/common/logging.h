@@ -3,6 +3,7 @@
 #include <android/log.h>
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <array>
 
 /**
@@ -38,20 +39,32 @@
 
 /**
  * @def LOGE(fmt, ...)
- * @brief Logs an error message. Compiled out in release builds.
+ * @brief Logs an error message. Kept in release builds.
  */
 
 /**
  * @def LOGF(fmt, ...)
- * @brief Logs a fatal error message. Compiled out in release builds.
+ * @brief Logs a fatal error message. Kept in release builds.
  */
 
 /**
  * @def PLOGE(fmt, ...)
- * @brief Logs an error message and appends `errno`. Compiled out in release builds.
+ * @brief Logs an error message and appends `errno`. Kept in release builds.
  */
 
-#if defined(LOG_DISABLED) || defined(NDEBUG)
+namespace commposed::native::detail {
+template <typename... T>
+inline void LogToAndroid(int prio, const char *tag, fmt::format_string<T...> fmt, T &&...args) {
+    // Using a stack-allocated buffer for performance.
+    std::array<char, 1024> buf{};
+    // format_to_n is safe against buffer overflows.
+    auto result = fmt::format_to_n(buf.data(), buf.size() - 1, fmt, std::forward<T>(args)...);
+    buf[std::min(result.size, buf.size() - 1)] = '\0';
+    __android_log_write(prio, tag, buf.data());
+}
+}  // namespace commposed::native::detail
+
+#if defined(LOG_DISABLED)
 #define LOGV(...) ((void)0)
 #define LOGD(...) ((void)0)
 #define LOGI(...) ((void)0)
@@ -61,18 +74,12 @@
 #define PLOGE(...) ((void)0)
 #else
 
-namespace commposed::native::detail {
-template <typename... T>
-inline void LogToAndroid(int prio, const char *tag, fmt::format_string<T...> fmt, T &&...args) {
-    // Using a stack-allocated buffer for performance.
-    std::array<char, 1024> buf{};
-    // format_to_n is safe against buffer overflows.
-    auto result = fmt::format_to_n(buf.data(), buf.size() - 1, fmt, std::forward<T>(args)...);
-    buf[result.size] = '\0';
-    __android_log_write(prio, tag, buf.data());
-}
-}  // namespace commposed::native::detail
-
+#if defined(NDEBUG)
+#define LOGV(...) ((void)0)
+#define LOGD(...) ((void)0)
+#define LOGI(...) ((void)0)
+#define LOGW(...) ((void)0)
+#else
 #define LOGD(fmt, ...)                                                                             \
     ::commposed::native::detail::LogToAndroid(ANDROID_LOG_DEBUG, LOG_TAG, "{}:{} ({}): " fmt,         \
                                            __FILE_NAME__, __LINE__,                                \
@@ -86,6 +93,7 @@ inline void LogToAndroid(int prio, const char *tag, fmt::format_string<T...> fmt
 #define LOGW(fmt, ...)                                                                             \
     ::commposed::native::detail::LogToAndroid(ANDROID_LOG_WARN, LOG_TAG,                              \
                                            fmt __VA_OPT__(, ) __VA_ARGS__)
+#endif
 #define LOGE(fmt, ...)                                                                             \
     ::commposed::native::detail::LogToAndroid(ANDROID_LOG_ERROR, LOG_TAG,                             \
                                            fmt __VA_OPT__(, ) __VA_ARGS__)
@@ -94,4 +102,4 @@ inline void LogToAndroid(int prio, const char *tag, fmt::format_string<T...> fmt
                                            fmt __VA_OPT__(, ) __VA_ARGS__)
 #define PLOGE(fmt, ...) LOGE(fmt " failed with error {}: {}", ##__VA_ARGS__, errno, strerror(errno))
 
-#endif  // LOG_DISABLED || NDEBUG
+#endif  // LOG_DISABLED

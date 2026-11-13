@@ -1,5 +1,6 @@
 #include "core/native_api.h"
 
+#include <dlfcn.h>
 #include <sys/mman.h>
 
 #include <algorithm>
@@ -134,6 +135,7 @@ void RegisterNativeLib(const std::string &library_name) {
                 },
             .art_symbol_resolver =
                 [](auto symbol) { return ElfSymbolCache::GetLinker()->getSymbAddress(symbol); },
+            .inline_hooker_published = HookInlinePublished,
         });
     }();
 

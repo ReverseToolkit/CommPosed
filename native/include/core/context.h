@@ -206,7 +206,7 @@ protected:
     // --- Virtual methods for platform-specific implementations ---
 
     /// Initializes the ART hooking framework (CommPlant).
-    virtual void InitArtHooker(JNIEnv *env, const commplant::InitInfo &initInfo);
+    virtual bool InitArtHooker(JNIEnv *env, const commplant::InitInfo &initInfo);
 
     /// Registers all necessary JNI bridges and native hooks.
     virtual void InitHooks(JNIEnv *env);

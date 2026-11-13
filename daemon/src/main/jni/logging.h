@@ -8,7 +8,7 @@
 #define LOG_TAG    "CommPosedNativeDaemon"
 #endif
 
-#if defined(LOG_DISABLED) || defined(NDEBUG)
+#if defined(LOG_DISABLED)
 #define LOGD(...) ((void)0)
 #define LOGV(...) ((void)0)
 #define LOGI(...) ((void)0)
@@ -16,6 +16,14 @@
 #define LOGE(...) ((void)0)
 #define LOGF(...) ((void)0)
 #define PLOGE(...) ((void)0)
+#elif defined(NDEBUG)
+#define LOGD(...) ((void)0)
+#define LOGV(...) ((void)0)
+#define LOGI(...) ((void)0)
+#define LOGW(...) ((void)0)
+#define LOGE(...)  __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGF(...)  __android_log_print(ANDROID_LOG_FATAL, LOG_TAG, __VA_ARGS__)
+#define PLOGE(fmt, args...) LOGE(fmt " failed with %d: %s", ##args, errno, strerror(errno))
 #else
 #define LOGD(fmt, ...)                                                                             \
     __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG,                                                \

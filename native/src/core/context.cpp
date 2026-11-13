@@ -33,10 +33,14 @@ Context::PreloadedDex::~PreloadedDex() {
     }
 }
 
-void Context::InitArtHooker(JNIEnv *env, const commplant::InitInfo &initInfo) {
+bool Context::InitArtHooker(JNIEnv *env, const commplant::InitInfo &initInfo) {
     if (!commplant::Init(env, initInfo)) {
-        LOGE("Failed to initialize CommPlant hooking framework.");
+        // Initialization errors must remain visible in release builds.
+        __android_log_write(ANDROID_LOG_ERROR, LOG_TAG,
+                            "CommPlant initialization failed; framework injection skipped");
+        return false;
     }
+    return true;
 }
 
 void Context::InitHooks(JNIEnv *env) {

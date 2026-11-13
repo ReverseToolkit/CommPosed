@@ -1,8 +1,5 @@
 #pragma once
 
-#include <dlfcn.h>
-#include <dobby.h>
-
 #include <string>
 #include <utils/hook_helper.hpp>
 
@@ -38,7 +35,7 @@
  *   2. CommPosed looks for and calls the `native_init` function within your library.
  *   3. CommPosed passes a `NativeAPIEntries` struct to your `native_init`,
  *      which contains function pointers to CommPosed's hooking
- *      and unhooking implementations (powered by Dobby).
+ *      and unhooking implementations.
  *   4. Your `native_init` function saves these function pointers for later use
  *      and returns a callback function (`NativeOnModuleLoaded`).
  *   5. CommPosed will then invoke your returned callback every time
@@ -112,36 +109,22 @@ bool InstallNativeAPI(const commplant::HookHandler &handler);
 void RegisterNativeLib(const std::string &library_name);
 
 /**
- * @brief A wrapper around DobbyHook.
+ * @brief Install an inline hook.
+ *
+ * On arm64, tries the kernel stealth hook first. If that driver is missing,
+ * or this page has no stealth hook yet and registration fails, Dobby installs
+ * the same hook. A page already owned by stealth hook is not patched with
+ * Dobby: those bytes are no longer the ones that execute.
  */
-inline int HookInline(void *original, void *replace, void **backup) {
-    if constexpr (kIsDebugBuild) {
-        Dl_info info;
-        if (dladdr(original, &info)) {
-            LOGD("Dobby hooking {} ({}) from {} ({})",
-                 info.dli_sname ? info.dli_sname : "(unknown symbol)",
-                 info.dli_saddr ? info.dli_saddr : original,
-                 info.dli_fname ? info.dli_fname : "(unknown file)", info.dli_fbase);
-        }
-    }
-    return DobbyHook(original, reinterpret_cast<dobby_dummy_func_t>(replace),
-                     reinterpret_cast<dobby_dummy_func_t *>(backup));
-}
+int HookInline(void *original, void *replace, void **backup);
+
+// Publisher writes the real original slot before the hook becomes callable.
+bool HookInlinePublished(void *original, void *replace,
+                         const std::function<void(void *)> &publish);
 
 /**
- * @brief A wrapper around DobbyDestroy.
+ * @brief Remove an inline hook installed by HookInline.
  */
-inline int UnhookInline(void *original) {
-    if constexpr (kIsDebugBuild) {
-        Dl_info info;
-        if (dladdr(original, &info)) {
-            LOGD("Dobby unhooking {} ({}) from {} ({})",
-                 info.dli_sname ? info.dli_sname : "(unknown symbol)",
-                 info.dli_saddr ? info.dli_saddr : original,
-                 info.dli_fname ? info.dli_fname : "(unknown file)", info.dli_fbase);
-        }
-    }
-    return DobbyDestroy(original);
-}
+int UnhookInline(void *original);
 
 }  // namespace commposed::native

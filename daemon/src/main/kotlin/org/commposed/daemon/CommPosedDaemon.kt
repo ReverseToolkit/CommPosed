@@ -179,8 +179,11 @@ object CommPosedDaemon {
               data.writeInt(ACTION_SEND_BINDER)
               data.writeStrongBinder(binder)
               success = bridgeService.transact(BRIDGE_TRANSACTION_CODE, data, reply, 0) == true
-              reply.readException()
-              if (success) break
+              // UNKNOWN_TRANSACTION has no exception header to read.
+              if (success) {
+                reply.readException()
+                break
+              }
             } finally {
               data.recycle()
               reply.recycle()
@@ -193,7 +196,12 @@ object CommPosedDaemon {
             Log.i(TAG, "Successfully injected CommPosed IPC binder for applications.")
           } else {
             Log.e(TAG, "Failed to inject CommPosedService into system_server")
-            if (restartRetry > 0) restartSystemServer()
+            if (SystemServerService.systemServerRequested) {
+              // Specialization reached us; repeating it cannot fix a rejected ART init.
+              Log.e(TAG, "Framework initialization did not complete; keeping system_server running")
+            } else if (restartRetry > 0) {
+              restartSystemServer()
+            }
           }
         }
         .onFailure { Log.e(TAG, "Error during injecting DaemonService", it) }
