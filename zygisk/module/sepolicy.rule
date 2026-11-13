@@ -13,3 +13,6 @@ allow zygote dex2oat unix_stream_socket *
 type comm_data file_type
 typeattribute comm_data mlstrustedobject
 allow * comm_data {file dir} *
+
+# The late-injection rendezvous has no service_contexts entry.
+allow system_server default_android_service service_manager find

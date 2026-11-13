@@ -15,6 +15,7 @@ import org.commposed.manager.ui.theme.LocalizedContent
 import org.commposed.manager.ui.theme.LocalizedOverlay
 import org.commposed.manager.ui.theme.CommPosedTheme
 import org.commposed.ui.LocalDialogLocalizer
+import org.commposed.ui.watchSecondaryButton
 
 /**
  * The only activity.
@@ -68,6 +69,9 @@ class MainActivity : ComponentActivity() {
         // platform keeps answering with the intent this activity was *created* with, so a rotation
         // offers a destination the reader may have left behind hours ago.
         DeepLink.offerFromCreate(intent)
+
+        // What lets a row tell a right click from a tap.
+        watchSecondaryButton()
 
         setContent {
             LocalizedContent {

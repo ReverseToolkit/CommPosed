@@ -1,6 +1,6 @@
 # Xposed API implementation of the CommPosed framework
 
-This module implements the [libxposed](https://github.com/libxposed/api) API for the CommPosed framework. It serves as the primary bridge between the native ART hooking engine (`commplant`) and module developers, providing a type-safe, OkHttp-style interceptor chain architecture.
+This module implements the [libxposed](https://github.com/JingMatrix/libxposed-api) API for the CommPosed framework. It serves as the primary bridge between the native ART hooking engine (`commplant`) and module developers, providing a type-safe, OkHttp-style interceptor chain architecture.
 
 ## Architectural Overview
 

@@ -8,7 +8,7 @@ cd "$MODDIR" || exit 1
 start_with() {
   busybox_bin=$1
   shift
-  "$busybox_bin" unshare --propagation slave -m "$MODDIR/daemon" --system-server-max-retry=3 "$@" &
+  "$busybox_bin" unshare --propagation slave -m "$MODDIR/daemon" "$@" &
 }
 
 for candidate in \
