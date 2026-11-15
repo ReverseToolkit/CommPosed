@@ -16,7 +16,6 @@ import hidden.HiddenApiBridge
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
-import java.nio.channels.Channels
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
@@ -75,6 +74,10 @@ val ModuleLoad.apkOrNull: ModuleCode?
 
 object FileSystem {
   val basePath: Path = Paths.get("/data/adb/lspd")
+  val bootId: String = File("/proc/sys/kernel/random/boot_id").readText().trim()
+  val archivesPath: Path = basePath.resolve("module-archives")
+  val stagingPath: Path = basePath.resolve("staging")
+  val moduleDataPath: Path = basePath.resolve("module-data")
   val logDirPath: Path = basePath.resolve("log")
   val oldLogDirPath: Path = basePath.resolve("log.old")
   val modulePath: Path = basePath.resolve("modules")
@@ -96,7 +99,7 @@ object FileSystem {
       SELinux.setFileContext(basePath.toString(), SYSTEM_FILE_CONTEXT)
       Files.createDirectories(configDirPath)
     }
-        .onFailure { Log.e(TAG, "Failed to initialize directories", it) }
+      .onFailure { Log.e(TAG, "Failed to initialize directories", it) }
     ensureManagerApkLabel()
   }
 
@@ -129,7 +132,7 @@ object FileSystem {
         Log.w(TAG, "Failed to relabel $path as $SYSTEM_FILE_CONTEXT")
       }
     }
-        .onFailure { Log.e(TAG, "Failed to relabel $path", it) }
+      .onFailure { Log.e(TAG, "Failed to relabel $path", it) }
   }
 
   fun setupCli(): String {
@@ -140,7 +143,7 @@ object FileSystem {
         cliSource.copyTo(cliDest, overwrite = true)
         Os.chmod(cliDest.absolutePath, "700".toInt(8))
       }
-          .onFailure { Log.e(TAG, "Failed to deploy CLI script", it) }
+        .onFailure { Log.e(TAG, "Failed to deploy CLI script", it) }
     }
 
     val cliSocket: String = socketPath.toString()
@@ -173,46 +176,46 @@ object FileSystem {
    */
   fun tryLock(): Boolean {
     return runCatching {
-          val permissions =
-              PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
-          val channel =
-              FileChannel.open(
-                  lockPath,
-                  setOf(StandardOpenOption.CREATE, StandardOpenOption.WRITE),
-                  permissions,
-              )
-          val lock = runCatching { channel.tryLock() }.getOrNull()
-          if (lock?.isValid != true) {
-            // A daemon that loses the race exits in a moment anyway, but it closes its own
-            // descriptor on the way rather than leave that to the finalizer this method exists
-            // not to depend on.
-            channel.close()
-            return@runCatching false
-          }
-          Runtime.getRuntime()
-              .addShutdownHook(
-                  Thread {
-                    runCatching { lock.release() }
-                    runCatching { channel.close() }
-                  }
-              )
-          true
+        val permissions =
+          PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
+        val channel =
+          FileChannel.open(
+            lockPath,
+            setOf(StandardOpenOption.CREATE, StandardOpenOption.WRITE),
+            permissions,
+          )
+        val lock = runCatching { channel.tryLock() }.getOrNull()
+        if (lock?.isValid != true) {
+          // A daemon that loses the race exits in a moment anyway, but it closes its own
+          // descriptor on the way rather than leave that to the finalizer this method exists
+          // not to depend on.
+          channel.close()
+          return@runCatching false
         }
-        .getOrDefault(false)
+        Runtime.getRuntime()
+          .addShutdownHook(
+            Thread {
+              runCatching { lock.release() }
+              runCatching { channel.close() }
+            }
+          )
+        true
+      }
+      .getOrDefault(false)
   }
 
   /** Clears all special file attributes (like immutable) on a directory. */
   fun chattr0(path: Path): Boolean {
     return runCatching {
-          val fd = Os.open(path.toString(), OsConstants.O_RDONLY, 0)
-          // 0x40086602 for 64-bit, 0x40046602 for 32-bit (FS_IOC_SETFLAGS)
-          val req = if (Process.is64Bit()) 0x40086602 else 0x40046602
-          HiddenApiBridge.Os_ioctlInt(fd, req, 0)
-          Os.close(fd)
-          true
-        }
-        .recover { e -> if (e is ErrnoException && e.errno == OsConstants.ENOTSUP) true else false }
-        .getOrDefault(false)
+        val fd = Os.open(path.toString(), OsConstants.O_RDONLY, 0)
+        // 0x40086602 for 64-bit, 0x40046602 for 32-bit (FS_IOC_SETFLAGS)
+        val req = if (Process.is64Bit()) 0x40086602 else 0x40046602
+        HiddenApiBridge.Os_ioctlInt(fd, req, 0)
+        Os.close(fd)
+        true
+      }
+      .recover { e -> if (e is ErrnoException && e.errno == OsConstants.ENOTSUP) true else false }
+      .getOrDefault(false)
   }
 
   /** Recursively sets SELinux context. Crucial for modules to read their data. */
@@ -225,7 +228,7 @@ object FileSystem {
         }
       }
     }
-        .onFailure { Log.e(TAG, "Failed to set SELinux context for $path", it) }
+      .onFailure { Log.e(TAG, "Failed to set SELinux context for $path", it) }
   }
 
   /**
@@ -235,9 +238,9 @@ object FileSystem {
   val resources: Resources by lazy {
     val am = AssetManager::class.java.getDeclaredConstructor().newInstance()
     val addAssetPath =
-        AssetManager::class.java.getDeclaredMethod("addAssetPath", String::class.java).apply {
-          isAccessible = true
-        }
+      AssetManager::class.java.getDeclaredMethod("addAssetPath", String::class.java).apply {
+        isAccessible = true
+      }
     addAssetPath.invoke(am, daemonApkPath.toString())
     @Suppress("DEPRECATION") Resources(am, null, null)
   }
@@ -247,10 +250,15 @@ object FileSystem {
     ZipFile(toGlobalNamespace(path)).use { zip ->
       val legacy = zip.getEntry("assets/xposed_init") != null
       val props = Properties()
-      zip.getEntry("META-INF/xposed/module.prop")?.let { zip.getInputStream(it).use { input -> props.load(input) } }
-      legacy && (leadingInt(props.getProperty("targetApiVersion")) < 101 || zip.getEntry("META-INF/xposed/java_init.list") == null)
+      zip.getEntry("META-INF/xposed/module.prop")?.let {
+        zip.getInputStream(it).use { input -> props.load(input) }
+      }
+      legacy &&
+        (leadingInt(props.getProperty("targetApiVersion")) < 101 ||
+          zip.getEntry("META-INF/xposed/java_init.list") == null)
     }
-  }.getOrDefault(false)
+  }
+    .getOrDefault(false)
 
   /** Loads a single DEX file into SharedMemory, optionally applying obfuscation. */
   internal fun readDex(inputStream: InputStream, obfuscate: Boolean): SharedMemory {
@@ -259,14 +267,24 @@ object FileSystem {
     var memory = SharedMemory.create(null, bytes.size)
     try {
       val mapped = memory.mapReadWrite()
-      try { mapped.put(bytes) } finally { SharedMemory.unmap(mapped) }
+      try {
+        mapped.put(bytes)
+      } finally {
+        SharedMemory.unmap(mapped)
+      }
       if (obfuscate) {
         val replacement = ObfuscationManager.obfuscateDex(memory)
-        if (replacement !== memory) { memory.close(); memory = replacement }
+        if (replacement !== memory) {
+          memory.close()
+          memory = replacement
+        }
       }
       check(memory.setProtect(OsConstants.PROT_READ)) { "Cannot protect DEX" }
       return memory
-    } catch (failure: Throwable) { memory.close(); throw failure }
+    } catch (failure: Throwable) {
+      memory.close()
+      throw failure
+    }
   }
 
   /**
@@ -281,18 +299,18 @@ object FileSystem {
   fun readStaticScope(apkPath: String): Set<String>? = runCatching {
     ZipFile(File(apkPath)).use { zip ->
       val props =
-          Properties().apply {
-            zip.getEntry("META-INF/xposed/module.prop")?.let { entry ->
-              runCatching { zip.getInputStream(entry).use { load(it) } }
-            }
+        Properties().apply {
+          zip.getEntry("META-INF/xposed/module.prop")?.let { entry ->
+            runCatching { zip.getInputStream(entry).use { load(it) } }
           }
+        }
       if (!props.getProperty("staticScope").toBoolean()) return@use null
       val claimed =
-          zip.getEntry("META-INF/xposed/scope.list")?.let { entry ->
-            zip.getInputStream(entry).bufferedReader().useLines { lines ->
-              lines.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-            }
-          } ?: emptySet()
+        zip.getEntry("META-INF/xposed/scope.list")?.let { entry ->
+          zip.getInputStream(entry).bufferedReader().useLines { lines ->
+            lines.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+          }
+        } ?: emptySet()
       // A module that fixes its scope and then names nothing has fixed it at "no apps at
       // all": every write through here is refused, and pruneScopeToClaimed deletes the rows
       // the user had already chosen on the next cache rebuild. That is a packaging mistake
@@ -308,8 +326,20 @@ object FileSystem {
       claimed
     }
   }
-      .onFailure { Log.w(TAG, "Cannot read the scope list of $apkPath", it) }
-      .getOrNull()
+    .onFailure { Log.w(TAG, "Cannot read the scope list of $apkPath", it) }
+    .getOrNull()
+
+  fun supportsModernModule(path: String): Boolean = runCatching {
+    ZipFile(path).use { zip ->
+      val entry = zip.getEntry("META-INF/xposed/module.prop") ?: return@use false
+      val properties = Properties().apply { zip.getInputStream(entry).use { load(it) } }
+      val minimum = leadingInt(properties.getProperty("minApiVersion"))
+      minimum in 101..102 &&
+        leadingInt(properties.getProperty("targetApiVersion")) >= minimum &&
+        zip.getEntry("META-INF/xposed/java_init.list") != null
+    }
+  }
+    .getOrDefault(false)
 
   /** Parses the module APK, extracts init lists, and loads DEXes into SharedMemory. */
   fun loadModule(apkPath: String, obfuscate: Boolean): ModuleLoad {
@@ -330,16 +360,16 @@ object FileSystem {
         // ':' as a separator, '!' comments, escapes and line continuations, and the manager
         // app already reads the same file with Properties.load.
         val props =
-            Properties().apply {
-              zip.getEntry("META-INF/xposed/module.prop")?.let { entry ->
-                // Properties.load rejects a malformed \uXXXX escape, which the old hand-rolled
-                // parser tolerated. Keep that tolerance: a bad module.prop must not make the
-                // APK unloadable, not least because a legacy module is selected by
-                // assets/xposed_init and needs no module.prop at all.
-                runCatching { zip.getInputStream(entry).use { load(it) } }
-                    .onFailure { Log.w(TAG, "Malformed module.prop in $apkPath", it) }
-              }
+          Properties().apply {
+            zip.getEntry("META-INF/xposed/module.prop")?.let { entry ->
+              // Properties.load rejects a malformed \uXXXX escape, which the old hand-rolled
+              // parser tolerated. Keep that tolerance: a bad module.prop must not make the
+              // APK unloadable, not least because a legacy module is selected by
+              // assets/xposed_init and needs no module.prop at all.
+              runCatching { zip.getInputStream(entry).use { load(it) } }
+                .onFailure { Log.w(TAG, "Malformed module.prop in $apkPath", it) }
             }
+          }
 
         val targetApi = leadingInt(props.getProperty("targetApiVersion"))
         targetApiVersion = targetApi
@@ -348,7 +378,7 @@ object FileSystem {
         // "passthrough" - absent, misspelled, or an explicit "protective" - keeps the
         // protective default the API specifies.
         exceptionPassthrough =
-            props.getProperty("exceptionMode")?.trim().equals("passthrough", true)
+          props.getProperty("exceptionMode")?.trim().equals("passthrough", true)
 
         if (targetApi < 101) return ModuleLoad.UnsupportedApi
 
@@ -357,9 +387,9 @@ object FileSystem {
           zip.getEntry(name)?.let { entry ->
             zip.getInputStream(entry).bufferedReader().useLines { lines ->
               lines
-                  .map { it.trim() }
-                  .filter { it.isNotEmpty() && !it.startsWith("#") }
-                  .forEach { dest.add(it) }
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("#") }
+                .forEach { dest.add(it) }
             }
           }
         }
@@ -379,10 +409,11 @@ object FileSystem {
         }
       }
     }
-        .onFailure {
-          Log.e(TAG, "Failed to load module $apkPath", it)
-          return ModuleLoad.Unusable
-        }
+      .onFailure {
+        preLoadedDexes.forEach { dex -> runCatching { dex.close() } }
+        Log.e(TAG, "Failed to load module $apkPath", it)
+        return ModuleLoad.Unusable
+      }
 
     if (preLoadedDexes.isEmpty()) return ModuleLoad.Unusable
 
@@ -392,8 +423,8 @@ object FileSystem {
       for (i in moduleClassNames.indices) {
         val s = moduleClassNames[i]
         signatures.entries
-            .firstOrNull { s.startsWith(it.key) }
-            ?.let { moduleClassNames[i] = s.replace(it.key, it.value) }
+          .firstOrNull { s.startsWith(it.key) }
+          ?.let { moduleClassNames[i] = s.replace(it.key, it.value) }
       }
     }
 
@@ -432,7 +463,7 @@ object FileSystem {
       }
       Files.createDirectories(logDirPath)
     }
-        .onFailure { Log.e(TAG, "Failed to move log directory", it) }
+      .onFailure { Log.e(TAG, "Failed to move log directory", it) }
   }
 
   fun getPropsPath(): File {
@@ -451,7 +482,7 @@ object FileSystem {
       runCatching {
         FileInputStream("framework/commposed.dex").use { preloadDex = readDex(it, obfuscate) }
       }
-          .onFailure { Log.e(TAG, "Failed to load framework dex", it) }
+        .onFailure { Log.e(TAG, "Failed to load framework dex", it) }
     }
     return preloadDex
   }
@@ -472,7 +503,7 @@ object FileSystem {
         if (uid != -1) Os.chown(path.toString(), uid, uid)
         Os.chmod(path.toString(), "755".toInt(8))
       }
-          .onFailure { throw RemoteException("Failed to set SELinux context: ${it.message}") }
+        .onFailure { throw RemoteException("Failed to set SELinux context: ${it.message}") }
     }
     return path
   }
@@ -503,59 +534,55 @@ object FileSystem {
    * module still loads and only its native part fails, exactly as it does today.
    */
   fun stageNativeLibraries(root: Path, packageName: String, apkPath: String): String? =
-      runCatching {
-        val apk = File(apkPath)
-        val dir = root.resolve("lib").resolve(packageName)
+    runCatching {
+      val apk = File(apkPath)
+      val dir = root.resolve("lib").resolve(packageName)
 
-        // Re-extract only when the APK behind the copy changed. Getting this wrong in the
-        // lenient direction would leave system_server running a module's superseded native
-        // code, so the framework's own version is part of the stamp as well.
-        val stamp = "${apk.length()}:${apk.lastModified()}:${BuildConfig.VERSION_CODE}"
-        val stampFile = dir.resolve(".stamp").toFile()
-        if (stampFile.isFile && stampFile.readText() == stamp) return@runCatching dir.toString()
+      // Re-extract only when the APK behind the copy changed. Getting this wrong in the
+      // lenient direction would leave system_server running a module's superseded native
+      // code, so the framework's own version is part of the stamp as well.
+      val stamp = "${apk.length()}:${apk.lastModified()}:${BuildConfig.VERSION_CODE}"
+      val stampFile = dir.resolve(".stamp").toFile()
+      if (stampFile.isFile && stampFile.readText() == stamp) return@runCatching dir.toString()
 
-        val abis =
-            if (Process.is64Bit()) Build.SUPPORTED_64_BIT_ABIS else Build.SUPPORTED_32_BIT_ABIS
+      val abis = if (Process.is64Bit()) Build.SUPPORTED_64_BIT_ABIS else Build.SUPPORTED_32_BIT_ABIS
 
-        ZipFile(apk).use { zip ->
-          val libraries =
-              zip.entries()
-                  .asSequence()
-                  .filter { !it.isDirectory && it.name.endsWith(".so") }
-                  .toList()
-          // A module built for several ABIs keeps them in sibling directories, and only the one
-          // this process could load is worth copying.
-          val abi =
-              abis.firstOrNull { abi -> libraries.any { it.name.startsWith("lib/$abi/") } }
-                  ?: return@runCatching null
+      ZipFile(apk).use { zip ->
+        val libraries =
+          zip.entries().asSequence().filter { !it.isDirectory && it.name.endsWith(".so") }.toList()
+        // A module built for several ABIs keeps them in sibling directories, and only the one
+        // this process could load is worth copying.
+        val abi =
+          abis.firstOrNull { abi -> libraries.any { it.name.startsWith("lib/$abi/") } }
+            ?: return@runCatching null
 
-          dir.toFile().deleteRecursively()
-          Files.createDirectories(dir)
+        dir.toFile().deleteRecursively()
+        Files.createDirectories(dir)
 
-          libraries
-              .filter { it.name.startsWith("lib/$abi/") }
-              .forEach { entry ->
-                val target = dir.resolve(entry.name.substringAfterLast('/'))
-                zip.getInputStream(entry).use { input ->
-                  Files.newOutputStream(target).use { input.copyTo(it) }
-                }
-                Os.chmod(target.toString(), "644".toInt(8))
-              }
+        libraries
+          .filter { it.name.startsWith("lib/$abi/") }
+          .forEach { entry ->
+            val target = dir.resolve(entry.name.substringAfterLast('/'))
+            zip.getInputStream(entry).use { input ->
+              Files.newOutputStream(target).use { input.copyTo(it) }
+            }
+            Os.chmod(target.toString(), "644".toInt(8))
+          }
 
-          stampFile.writeText(stamp)
-          // The daemon runs with a zero umask, so every mode here is set rather than inherited.
-          Os.chmod(stampFile.absolutePath, "644".toInt(8))
-          // The misc root is searchable but not listable; the staged tree keeps that shape, and
-          // the label is what actually decides whether system_server may map these files.
-          Os.chmod(dir.parent.toString(), "711".toInt(8))
-          Os.chmod(dir.toString(), "711".toInt(8))
-          setSelinuxContextRecursive(dir, "u:object_r:comm_data:s0")
-          SELinux.setFileContext(dir.parent.toString(), "u:object_r:comm_data:s0")
-          dir.toString()
-        }
+        stampFile.writeText(stamp)
+        // The daemon runs with a zero umask, so every mode here is set rather than inherited.
+        Os.chmod(stampFile.absolutePath, "644".toInt(8))
+        // The misc root is searchable but not listable; the staged tree keeps that shape, and
+        // the label is what actually decides whether system_server may map these files.
+        Os.chmod(dir.parent.toString(), "711".toInt(8))
+        Os.chmod(dir.toString(), "711".toInt(8))
+        setSelinuxContextRecursive(dir, "u:object_r:comm_data:s0")
+        SELinux.setFileContext(dir.parent.toString(), "u:object_r:comm_data:s0")
+        dir.toString()
       }
-      .onFailure { Log.e(TAG, "Failed to stage the native libraries of $packageName", it) }
-      .getOrNull()
+    }
+    .onFailure { Log.e(TAG, "Failed to stage the native libraries of $packageName", it) }
+    .getOrNull()
 
   /**
    * Drops staged libraries belonging to modules that are no longer bound for system_server, so an
@@ -568,11 +595,11 @@ object FileSystem {
       if (!libRoot.isDirectory()) return
       Files.list(libRoot).use { stream ->
         stream
-            .filter { it.fileName.toString() !in keep }
-            .forEach { it.toFile().deleteRecursively() }
+          .filter { it.fileName.toString() !in keep }
+          .forEach { it.toFile().deleteRecursively() }
       }
     }
-        .onFailure { Log.e(TAG, "Failed to prune staged native libraries", it) }
+      .onFailure { Log.e(TAG, "Failed to prune staged native libraries", it) }
   }
 
   fun toGlobalNamespace(path: String): File {
@@ -586,8 +613,8 @@ object FileSystem {
         // every branch build at the same depth wears the number of an official build it was
         // never made from. Without it an attached archive cannot be tied to a binary.
         val comment =
-            "CommPosed ${BuildConfig.BUILD_TYPE} ${BuildConfig.VERSION_NAME} " +
-                "(${BuildConfig.VERSION_CODE}) ${BuildConfig.VERSION_HASH}"
+          "CommPosed ${BuildConfig.BUILD_TYPE} ${BuildConfig.VERSION_NAME} " +
+            "(${BuildConfig.VERSION_CODE}) ${BuildConfig.VERSION_HASH}"
         os.setComment(comment)
         os.setLevel(java.util.zip.Deflater.BEST_COMPRESSION)
 
@@ -598,18 +625,19 @@ object FileSystem {
             file.inputStream().use { it.copyTo(os) }
             os.closeEntry()
           }
-              .onFailure { Log.e(TAG, "Failed to export $file as $name", it) }
+            .onFailure { Log.e(TAG, "Failed to export $file as $name", it) }
         }
 
         fun addDir(basePath: String, dir: File) {
           if (!dir.exists() || !dir.isDirectory) return
-          dir.walkTopDown()
-              .filter { it.isFile }
-              .forEach { file ->
-                val relativePath = dir.toPath().relativize(file.toPath()).toString()
-                val entryName = if (basePath.isEmpty()) relativePath else "$basePath/$relativePath"
-                addFile(entryName, file)
-              }
+          dir
+            .walkTopDown()
+            .filter { it.isFile }
+            .forEach { file ->
+              val relativePath = dir.toPath().relativize(file.toPath()).toString()
+              val entryName = if (basePath.isEmpty()) relativePath else "$basePath/$relativePath"
+              addFile(entryName, file)
+            }
         }
 
         fun addProcOutput(name: String, vararg cmd: String) {
@@ -625,12 +653,12 @@ object FileSystem {
         addDir("tombstones", File("/data/tombstones"))
         addDir("anr", File("/data/anr"))
         addDir(
-            "crash_shell",
-            File("/data/data/${BuildConfig.MANAGER_INJECTED_PKG_NAME}/cache/crash"),
+          "crash_shell",
+          File("/data/data/${BuildConfig.MANAGER_INJECTED_PKG_NAME}/cache/crash"),
         )
         addDir(
-            "crash_manager",
-            File("/data/data/${BuildConfig.DEFAULT_MANAGER_PACKAGE_NAME}/cache/crash"),
+          "crash_manager",
+          File("/data/data/${BuildConfig.DEFAULT_MANAGER_PACKAGE_NAME}/cache/crash"),
         )
 
         // Gather system logs directly via shell
@@ -673,15 +701,15 @@ object FileSystem {
           }
           os.closeEntry()
         }
-            .onFailure { Log.e(TAG, "Failed to export module scopes", it) }
+          .onFailure { Log.e(TAG, "Failed to export module scopes", it) }
 
         // Gather daemon logs
         addDir("log", logDirPath.toFile())
         addDir("log.old", oldLogDirPath.toFile())
       }
     }
-        .onFailure { Log.e(TAG, "Failed to export logs", it) }
-        .also { runCatching { zipFd.close() } }
+      .onFailure { Log.e(TAG, "Failed to export logs", it) }
+      .also { runCatching { zipFd.close() } }
   }
 
   private fun getNewLogFileName(prefix: String): String {
@@ -697,17 +725,17 @@ object FileSystem {
   fun listLogParts(verbose: Boolean): List<String> {
     val prefix = if (verbose) "verbose_" else "modules_"
     return runCatching {
-          logDirPath
-              .toFile()
-              .listFiles { file ->
-                file.isFile && file.name.startsWith(prefix) && file.name.endsWith(".log")
-              }
-              ?.map { it.name }
-              // The names carry an ISO-8601 timestamp, so lexicographic order is chronological.
-              ?.sorted()
-              .orEmpty()
-        }
-        .getOrDefault(emptyList())
+        logDirPath
+          .toFile()
+          .listFiles { file ->
+            file.isFile && file.name.startsWith(prefix) && file.name.endsWith(".log")
+          }
+          ?.map { it.name }
+          // The names carry an ISO-8601 timestamp, so lexicographic order is chronological.
+          ?.sorted()
+          .orEmpty()
+      }
+      .getOrDefault(emptyList())
   }
 
   /**
@@ -735,5 +763,5 @@ object FileSystem {
 
   // Matches the manager's leading-integer parsing, including values such as "101.0".
   private fun leadingInt(value: String?): Int =
-      value?.trim()?.takeWhile { it.isDigit() }?.toIntOrNull() ?: 0
+    value?.trim()?.takeWhile { it.isDigit() }?.toIntOrNull() ?: 0
 }

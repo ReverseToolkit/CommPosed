@@ -43,15 +43,15 @@ object CommPosedService : ICommPosedDaemon.Stub() {
    * `TelephonyManager.ACTION_SECRET_CODE` replaced it.
    */
   private val ACTION_SECRET_CODE =
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) TelephonyManager.ACTION_SECRET_CODE
-      else "android.provider.Telephony.SECRET_CODE"
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) TelephonyManager.ACTION_SECRET_CODE
+    else "android.provider.Telephony.SECRET_CODE"
 
   /** Dial *#*#832867#*#* ("COMMPOSED" on the keypad) to open the manager. */
   private const val SECRET_CODE = "832867"
 
   override fun dispatchSystemServerContext(
-      appThread: IBinder?,
-      activityToken: IBinder?,
+    appThread: IBinder?,
+    activityToken: IBinder?,
   ) {
     appThread?.let { SystemContext.appThread = IApplicationThread.Stub.asInterface(it) }
     SystemContext.token = activityToken
@@ -66,11 +66,11 @@ object CommPosedService : ICommPosedDaemon.Stub() {
   }
 
   override fun attachProcess(
-      uid: Int,
-      pid: Int,
-      processName: String,
-      heartBeat: IBinder,
-      runtimeProtocol: Int,
+    uid: Int,
+    pid: Int,
+    processName: String,
+    heartBeat: IBinder,
+    runtimeProtocol: Int,
   ): IFrameworkService? {
     if (runtimeProtocol != 2 || Binder.getCallingUid() != 1000) {
       Log.w(TAG, "Unauthorized attachProcess call")
@@ -80,8 +80,8 @@ object CommPosedService : ICommPosedDaemon.Stub() {
 
     val scope = ProcessScope(processName, uid)
     if (
-        !ManagerService.tryRegisterManagerProcess(pid, uid, processName) &&
-            ConfigCache.shouldSkipProcess(scope)
+      !ManagerService.tryRegisterManagerProcess(pid, uid, processName) &&
+        ConfigCache.shouldSkipProcess(scope)
     ) {
       Log.d(TAG, "Skipped $processName/$uid")
       return null
@@ -95,89 +95,94 @@ object CommPosedService : ICommPosedDaemon.Stub() {
   override fun preStartManager() = ManagerService.preStartManager()
 
   private fun createReceiver() =
-      object : IIntentReceiver.Stub() {
-        override fun performReceive(
-            intent: Intent,
-            resultCode: Int,
-            data: String?,
-            extras: Bundle?,
-            ordered: Boolean,
-            sticky: Boolean,
-            sendingUser: Int,
-        ) {
-          CommPosedDaemon.scope.launch {
-            when (intent.action) {
-              Intent.ACTION_LOCKED_BOOT_COMPLETED -> dispatchBootCompleted()
-              Intent.ACTION_CONFIGURATION_CHANGED -> dispatchConfigurationChanged()
-              NotificationManager.openManagerAction -> ManagerService.openManager(intent.data)
-              ACTION_SECRET_CODE -> ManagerService.openManager(intent.data)
-              NotificationManager.moduleScopeAction -> dispatchModuleScope(intent)
-              else -> dispatchPackageChanged(intent)
-            }
-          }
-
-          // Critical for ordered broadcasts to avoid freezing the system queue
-          if (!ordered && intent.action != Intent.ACTION_LOCKED_BOOT_COMPLETED) return
-          runCatching {
-            val appThread = SystemContext.appThread
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-              activityManager?.finishReceiver(
-                  appThread?.asBinder(),
-                  resultCode,
-                  data,
-                  extras,
-                  false,
-                  intent.flags,
+    object : IIntentReceiver.Stub() {
+      override fun performReceive(
+        intent: Intent,
+        resultCode: Int,
+        data: String?,
+        extras: Bundle?,
+        ordered: Boolean,
+        sticky: Boolean,
+        sendingUser: Int,
+      ) {
+        CommPosedDaemon.scope.launch {
+          when (intent.action) {
+            Intent.ACTION_LOCKED_BOOT_COMPLETED -> dispatchBootCompleted()
+            Intent.ACTION_CONFIGURATION_CHANGED -> dispatchConfigurationChanged()
+            "android.intent.action.USER_REMOVED" ->
+              org.commposed.daemon.data.ModuleDataStore.removeUser(
+                intent.getIntExtra("android.intent.extra.user_handle", -1)
               )
-            } else {
-              activityManager?.finishReceiver(
-                  this,
-                  resultCode,
-                  data,
-                  extras,
-                  false,
-                  intent.flags,
-              )
-            }
+            NotificationManager.openManagerAction -> ManagerService.openManager(intent.data)
+            ACTION_SECRET_CODE -> ManagerService.openManager(intent.data)
+            NotificationManager.moduleScopeAction -> dispatchModuleScope(intent)
+            else -> dispatchPackageChanged(intent)
           }
-              .onFailure { Log.e(TAG, "finishReceiver failed", it) }
         }
+
+        // Critical for ordered broadcasts to avoid freezing the system queue
+        if (!ordered && intent.action != Intent.ACTION_LOCKED_BOOT_COMPLETED) return
+        runCatching {
+          val appThread = SystemContext.appThread
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            activityManager?.finishReceiver(
+              appThread?.asBinder(),
+              resultCode,
+              data,
+              extras,
+              false,
+              intent.flags,
+            )
+          } else {
+            activityManager?.finishReceiver(
+              this,
+              resultCode,
+              data,
+              extras,
+              false,
+              intent.flags,
+            )
+          }
+        }
+          .onFailure { Log.e(TAG, "finishReceiver failed", it) }
       }
+    }
 
   private fun registerReceivers() {
     val configFilter = IntentFilter(Intent.ACTION_CONFIGURATION_CHANGED)
 
     val packageFilter =
-        IntentFilter().apply {
-          addAction(Intent.ACTION_PACKAGE_ADDED)
-          addAction(Intent.ACTION_PACKAGE_CHANGED)
-          addAction(Intent.ACTION_PACKAGE_FULLY_REMOVED)
-          addDataScheme("package")
-        }
+      IntentFilter().apply {
+        addAction(Intent.ACTION_PACKAGE_ADDED)
+        addAction(Intent.ACTION_PACKAGE_CHANGED)
+        addAction(Intent.ACTION_PACKAGE_FULLY_REMOVED)
+        addDataScheme("package")
+      }
 
     val uidFilter = IntentFilter(Intent.ACTION_UID_REMOVED)
+    val userFilter = IntentFilter("android.intent.action.USER_REMOVED")
 
     val bootFilter =
-        IntentFilter(Intent.ACTION_LOCKED_BOOT_COMPLETED).apply {
-          priority = IntentFilter.SYSTEM_HIGH_PRIORITY
-        }
+      IntentFilter(Intent.ACTION_LOCKED_BOOT_COMPLETED).apply {
+        priority = IntentFilter.SYSTEM_HIGH_PRIORITY
+      }
 
     val openManagerNoDataFilter = IntentFilter(NotificationManager.openManagerAction)
 
     val openManagerDataFilter =
-        IntentFilter(NotificationManager.openManagerAction).apply {
-          addDataScheme("module")
-          addDataScheme("android_secret_code")
-        }
+      IntentFilter(NotificationManager.openManagerAction).apply {
+        addDataScheme("module")
+        addDataScheme("android_secret_code")
+      }
 
     val scopeFilter =
-        IntentFilter(NotificationManager.moduleScopeAction).apply { addDataScheme("module") }
+      IntentFilter(NotificationManager.moduleScopeAction).apply { addDataScheme("module") }
 
     val secretCodeFilter =
-        IntentFilter(ACTION_SECRET_CODE).apply {
-          addDataScheme("android_secret_code")
-          addDataAuthority(SECRET_CODE, null)
-        }
+      IntentFilter(ACTION_SECRET_CODE).apply {
+        addDataScheme("android_secret_code")
+        addDataAuthority(SECRET_CODE, null)
+      }
 
     // Define strict Android 14+ flags and the system-only BRICK permission
     val notExported = Context.RECEIVER_NOT_EXPORTED
@@ -186,100 +191,101 @@ object CommPosedService : ICommPosedDaemon.Stub() {
 
     // userId = 0 => USER_SYSTEM
     activityManager?.registerReceiverCompat(
-        createReceiver(),
-        configFilter,
-        brickPerm,
-        0,
-        notExported,
+      createReceiver(),
+      configFilter,
+      brickPerm,
+      0,
+      notExported,
     )
     // userId = -1 => USER_ALL
     activityManager?.registerReceiverCompat(
-        createReceiver(),
-        packageFilter,
-        brickPerm,
-        -1,
-        notExported,
+      createReceiver(),
+      packageFilter,
+      brickPerm,
+      -1,
+      notExported,
     )
     activityManager?.registerReceiverCompat(createReceiver(), uidFilter, brickPerm, -1, notExported)
+    activityManager?.registerReceiverCompat(createReceiver(), userFilter, brickPerm, 0, notExported)
     activityManager?.registerReceiverCompat(createReceiver(), bootFilter, brickPerm, 0, notExported)
 
     activityManager?.registerReceiverCompat(
-        createReceiver(),
-        openManagerNoDataFilter,
-        brickPerm,
-        0,
-        notExported,
+      createReceiver(),
+      openManagerNoDataFilter,
+      brickPerm,
+      0,
+      notExported,
     )
     activityManager?.registerReceiverCompat(
-        createReceiver(),
-        openManagerDataFilter,
-        brickPerm,
-        0,
-        notExported,
+      createReceiver(),
+      openManagerDataFilter,
+      brickPerm,
+      0,
+      notExported,
     )
     activityManager?.registerReceiverCompat(
-        createReceiver(),
-        scopeFilter,
-        brickPerm,
-        0,
-        notExported,
+      createReceiver(),
+      scopeFilter,
+      brickPerm,
+      0,
+      notExported,
     )
 
     // Only the secret dialer code needs to be exported so the phone app can trigger it
     activityManager?.registerReceiverCompat(
-        createReceiver(),
-        secretCodeFilter,
-        "android.permission.CONTROL_INCALL_EXPERIENCE",
-        0,
-        exported,
+      createReceiver(),
+      secretCodeFilter,
+      "android.permission.CONTROL_INCALL_EXPERIENCE",
+      0,
+      exported,
     )
 
     // UID Observer
     val uidObserver =
-        object : android.app.IUidObserver.Stub() {
-          override fun onUidActive(uid: Int) = ModuleAppService.uidStarts(uid)
+      object : android.app.IUidObserver.Stub() {
+        override fun onUidActive(uid: Int) = ModuleAppService.uidStarts(uid)
 
-          override fun onUidCachedChanged(uid: Int, cached: Boolean) {
-            if (!cached) ModuleAppService.uidStarts(uid)
-          }
-
-          override fun onUidIdle(uid: Int, disabled: Boolean) = ModuleAppService.uidStarts(uid)
-
-          override fun onUidGone(uid: Int, disabled: Boolean) = ModuleAppService.uidGone(uid)
-
-          // Not registered for, and so never dispatched: the platform gates these on
-          // UID_OBSERVER_PROCSTATE, UID_OBSERVER_CAPABILITY and UID_OBSERVER_PROC_OOM_ADJ, and the
-          // mask below asks for none of them. They are overridden because the framework interface
-          // declares them and a Stub subclass that leaves one abstract dies on the first call --
-          // the callback is oneway, so the resulting Error is fatal to this process rather than
-          // returned to anyone. Both shapes of each are here because both exist in the range this
-          // supports: onUidStateChanged gained its capability in 30, and onUidProcAdjChanged
-          // arrived in 33 and gained its adj in 34.
-          override fun onUidStateChanged(uid: Int, procState: Int, procStateSeq: Long) {}
-
-          override fun onUidStateChanged(
-              uid: Int,
-              procState: Int,
-              procStateSeq: Long,
-              capability: Int,
-          ) {}
-
-          override fun onUidProcAdjChanged(uid: Int) {}
-
-          override fun onUidProcAdjChanged(uid: Int, adj: Int) {}
+        override fun onUidCachedChanged(uid: Int, cached: Boolean) {
+          if (!cached) ModuleAppService.uidStarts(uid)
         }
 
+        override fun onUidIdle(uid: Int, disabled: Boolean) = ModuleAppService.uidStarts(uid)
+
+        override fun onUidGone(uid: Int, disabled: Boolean) = ModuleAppService.uidGone(uid)
+
+        // Not registered for, and so never dispatched: the platform gates these on
+        // UID_OBSERVER_PROCSTATE, UID_OBSERVER_CAPABILITY and UID_OBSERVER_PROC_OOM_ADJ, and the
+        // mask below asks for none of them. They are overridden because the framework interface
+        // declares them and a Stub subclass that leaves one abstract dies on the first call --
+        // the callback is oneway, so the resulting Error is fatal to this process rather than
+        // returned to anyone. Both shapes of each are here because both exist in the range this
+        // supports: onUidStateChanged gained its capability in 30, and onUidProcAdjChanged
+        // arrived in 33 and gained its adj in 34.
+        override fun onUidStateChanged(uid: Int, procState: Int, procStateSeq: Long) {}
+
+        override fun onUidStateChanged(
+          uid: Int,
+          procState: Int,
+          procStateSeq: Long,
+          capability: Int,
+        ) {}
+
+        override fun onUidProcAdjChanged(uid: Int) {}
+
+        override fun onUidProcAdjChanged(uid: Int, adj: Int) {}
+      }
+
     val which =
-        HiddenApiBridge.ActivityManager_UID_OBSERVER_ACTIVE() or
-            HiddenApiBridge.ActivityManager_UID_OBSERVER_GONE() or
-            HiddenApiBridge.ActivityManager_UID_OBSERVER_IDLE() or
-            HiddenApiBridge.ActivityManager_UID_OBSERVER_CACHED()
+      HiddenApiBridge.ActivityManager_UID_OBSERVER_ACTIVE() or
+        HiddenApiBridge.ActivityManager_UID_OBSERVER_GONE() or
+        HiddenApiBridge.ActivityManager_UID_OBSERVER_IDLE() or
+        HiddenApiBridge.ActivityManager_UID_OBSERVER_CACHED()
 
     activityManager?.registerUidObserver(
-        uidObserver,
-        which,
-        HiddenApiBridge.ActivityManager_PROCESS_STATE_UNKNOWN(),
-        "android",
+      uidObserver,
+      which,
+      HiddenApiBridge.ActivityManager_PROCESS_STATE_UNKNOWN(),
+      "android",
     )
     Log.d(TAG, "Registered all OS Receivers and UID Observers")
   }
@@ -306,7 +312,7 @@ object CommPosedService : ICommPosedDaemon.Stub() {
   private const val EXTRA_REMOVED_FOR_ALL_USERS = "android.intent.extra.REMOVED_FOR_ALL_USERS"
   private const val EXTRA_USER_HANDLE = "android.intent.extra.user_handle"
   private const val ACTION_MANAGER_NOTIFICATION =
-      "${BuildConfig.DEFAULT_MANAGER_PACKAGE_NAME}.NOTIFICATION"
+    "${BuildConfig.DEFAULT_MANAGER_PACKAGE_NAME}.NOTIFICATION"
   private const val FLAG_RECEIVER_INCLUDE_BACKGROUND = 0x01000000
   private const val FLAG_RECEIVER_FROM_SHELL = 0x00400000
 
@@ -323,13 +329,13 @@ object CommPosedService : ICommPosedDaemon.Stub() {
 
     val appInfo = moduleName?.let {
       packageManager
-          ?.getPackageInfoCompat(it, MATCH_ALL_FLAGS or PackageManager.GET_META_DATA, 0)
-          ?.applicationInfo
+        ?.getPackageInfoCompat(it, MATCH_ALL_FLAGS or PackageManager.GET_META_DATA, 0)
+        ?.applicationInfo
     }
     var isXposedModule =
-        appInfo != null &&
-            (appInfo.metaData?.containsKey("xposedminversion") == true ||
-                ConfigCache.getModuleApkPath(appInfo) != null)
+      appInfo != null &&
+        (appInfo.metaData?.containsKey("xposedminversion") == true ||
+          ConfigCache.getModuleApkPath(appInfo) != null)
 
     when (action) {
       Intent.ACTION_PACKAGE_FULLY_REMOVED -> {
@@ -374,11 +380,11 @@ object CommPosedService : ICommPosedDaemon.Stub() {
         if (isXposedModule && moduleName != null && appInfo != null) {
           // Update the database with the new APK path if it's an Xposed module
           isXposedModule =
-              ModuleDatabase.updateModuleApkPath(
-                  moduleName,
-                  ConfigCache.getModuleApkPath(appInfo),
-                  false,
-              )
+            ModuleDatabase.updateModuleApkPath(
+              moduleName,
+              ConfigCache.getModuleApkPath(appInfo),
+              false,
+            )
         } else {
           // If not a module, but it's an app some module targets, the cache has to be rebuilt so
           // that the target is resolved again.
@@ -396,16 +402,16 @@ object CommPosedService : ICommPosedDaemon.Stub() {
           // The uid test is kept behind it for the rows no scope table holds: a module in its own
           // scope, and the self-scope a legacy module gets derived rather than stored.
           if (
-              (moduleName != null && ModuleDatabase.isEnabledScopeTarget(moduleName)) ||
-                  ConfigCache.state.scopes.keys.any { it.uid == uid }
+            (moduleName != null && ModuleDatabase.isEnabledScopeTarget(moduleName)) ||
+              ConfigCache.state.scopes.keys.any { it.uid == uid }
           ) {
             ConfigCache.requestCacheUpdate()
           }
 
           if (
-              action == Intent.ACTION_PACKAGE_ADDED &&
-                  !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false) &&
-                  moduleName != null
+            action == Intent.ACTION_PACKAGE_ADDED &&
+              !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false) &&
+              moduleName != null
           ) {
 
             // Only the modules auto-including in the user this app arrived in. Asked without
@@ -415,10 +421,10 @@ object CommPosedService : ICommPosedDaemon.Stub() {
               val scopeList = ModuleDatabase.getModuleScope(xposedModule) ?: mutableListOf()
 
               val newScope =
-                  ScopeEntry().apply {
-                    this.packageName = moduleName
-                    this.userId = userId
-                  }
+                ScopeEntry().apply {
+                  this.packageName = moduleName
+                  this.userId = userId
+                }
 
               scopeList.add(newScope)
               if (!ModuleDatabase.setModuleScope(xposedModule, scopeList)) {
@@ -438,7 +444,7 @@ object CommPosedService : ICommPosedDaemon.Stub() {
 
     // Special handling if the app being changed is the CommPosed Manager itself.
     val isRemovedAction =
-        action == Intent.ACTION_PACKAGE_FULLY_REMOVED || action == Intent.ACTION_UID_REMOVED
+      action == Intent.ACTION_PACKAGE_FULLY_REMOVED || action == Intent.ACTION_UID_REMOVED
     if (moduleName == BuildConfig.DEFAULT_MANAGER_PACKAGE_NAME && userId == 0) {
       Log.d(TAG, "Manager updated")
       ConfigCache.updateManager(isRemovedAction)
@@ -447,19 +453,19 @@ object CommPosedService : ICommPosedDaemon.Stub() {
     // Notify the manager (foreground) that a package state changed so it can refresh its view.
     if (moduleName != null) {
       val notifyIntent =
-          Intent(ACTION_MANAGER_NOTIFICATION).apply {
-            putExtra(Intent.EXTRA_INTENT, intent)
-            putExtra("android.intent.extra.PACKAGES", moduleName)
-            putExtra(Intent.EXTRA_USER, userId)
-            putExtra("isXposedModule", isXposedModule)
-            addFlags(FLAG_RECEIVER_INCLUDE_BACKGROUND or FLAG_RECEIVER_FROM_SHELL)
-          }
+        Intent(ACTION_MANAGER_NOTIFICATION).apply {
+          putExtra(Intent.EXTRA_INTENT, intent)
+          putExtra("android.intent.extra.PACKAGES", moduleName)
+          putExtra(Intent.EXTRA_USER, userId)
+          putExtra("isXposedModule", isXposedModule)
+          addFlags(FLAG_RECEIVER_INCLUDE_BACKGROUND or FLAG_RECEIVER_FROM_SHELL)
+        }
 
       // Send to both the parasitic manager and the standalone manager
       listOf(BuildConfig.MANAGER_INJECTED_PKG_NAME, BuildConfig.DEFAULT_MANAGER_PACKAGE_NAME)
-          .forEach { pkg ->
-            activityManager?.broadcastIntentCompat(Intent(notifyIntent).setPackage(pkg))
-          }
+        .forEach { pkg ->
+          activityManager?.broadcastIntentCompat(Intent(notifyIntent).setPackage(pkg))
+        }
     }
 
     // If an actual Xposed module was updated (not removed), show a system notification.
@@ -487,7 +493,7 @@ object CommPosedService : ICommPosedDaemon.Stub() {
     // Everything the one prompt asked about, in the order it listed them. ',' cannot occur in a
     // package name, so this is the list the module named and not a guess at it.
     val scopePackageNames =
-        data.path?.substring(1)?.split(",")?.filter { it.isNotEmpty() } ?: return // strip '/'
+      data.path?.substring(1)?.split(",")?.filter { it.isNotEmpty() } ?: return // strip '/'
     if (scopePackageNames.isEmpty()) return
     val action = data.getQueryParameter("action") ?: return
 
@@ -501,9 +507,9 @@ object CommPosedService : ICommPosedDaemon.Stub() {
     // again.
     if (!NotificationManager.claimScopeAnswer(packageName, userId, scopePackageNames)) {
       Log.d(
-          TAG,
-          "Ignoring $action of ${scopePackageNames.joinToString()} for $packageName:" +
-              " already answered",
+        TAG,
+        "Ignoring $action of ${scopePackageNames.joinToString()} for $packageName:" +
+          " already answered",
       )
       return
     }
@@ -570,9 +576,9 @@ object CommPosedService : ICommPosedDaemon.Stub() {
             // record that the press had even arrived. The framework-scope failure above was
             // invisible for exactly that reason.
             Log.w(
-                TAG,
-                "None of ${scopePackageNames.joinToString()} resolve for user $userId;" +
-                    " refusing the scope request of $packageName",
+              TAG,
+              "None of ${scopePackageNames.joinToString()} resolve for user $userId;" +
+                " refusing the scope request of $packageName",
             )
             // Leaving the whole function here skipped the cancel below, which used to be
             // merely untidy and is now a prompt nobody can use: the request has been answered,
@@ -594,10 +600,10 @@ object CommPosedService : ICommPosedDaemon.Stub() {
             }
             if (!present) {
               scopes.add(
-                  ScopeEntry().apply {
-                    this.packageName = scopePackageName
-                    this.userId = storedUserId
-                  }
+                ScopeEntry().apply {
+                  this.packageName = scopePackageName
+                  this.userId = storedUserId
+                }
               )
               added = true
             }
@@ -618,8 +624,8 @@ object CommPosedService : ICommPosedDaemon.Stub() {
         "delete" -> iCallback.onScopeRequestFailed("Request timeout")
       }
     }
-        // onScopeRequestFailed declares @NonNull, and Throwable.message is frequently null.
-        .onFailure { runCatching { iCallback.onScopeRequestFailed(it.message ?: it.toString()) } }
+      // onScopeRequestFailed declares @NonNull, and Throwable.message is frequently null.
+      .onFailure { runCatching { iCallback.onScopeRequestFailed(it.message ?: it.toString()) } }
 
     // Only this one request goes; a module that asked more than once has a prompt still open for
     // each of its other requests, and they are answered on their own.
@@ -636,16 +642,16 @@ object CommPosedService : ICommPosedDaemon.Stub() {
    */
   @Suppress("UNCHECKED_CAST")
   private fun blockedScopeRequests(): Set<String> =
-      PreferenceStore.getModulePrefs("lspd", 0, "config")["scope_request_blocked"] as? Set<String>
-          ?: emptySet()
+    PreferenceStore.getModulePrefs("lspd", 0, "config")["scope_request_blocked"] as? Set<String>
+      ?: emptySet()
 
   private fun blockScopeRequests(packageName: String) {
     PreferenceStore.updateModulePref(
-        "lspd",
-        0,
-        "config",
-        "scope_request_blocked",
-        blockedScopeRequests() + packageName,
+      "lspd",
+      0,
+      "config",
+      "scope_request_blocked",
+      blockedScopeRequests() + packageName,
     )
   }
 
@@ -662,11 +668,11 @@ object CommPosedService : ICommPosedDaemon.Stub() {
     val blocked = blockedScopeRequests()
     if (packageName !in blocked) return
     PreferenceStore.updateModulePref(
-        "lspd",
-        0,
-        "config",
-        "scope_request_blocked",
-        blocked - packageName,
+      "lspd",
+      0,
+      "config",
+      "scope_request_blocked",
+      blocked - packageName,
     )
     Log.i(TAG, "$packageName was uninstalled; it may ask for scope again if it returns")
   }

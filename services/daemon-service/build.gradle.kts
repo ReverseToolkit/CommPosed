@@ -13,6 +13,11 @@ android {
     }
 
     aidlPackagedList += "org/commposed/ipc/LoadedModule.aidl"
+    aidlPackagedList.addAll(listOf(
+        "org/commposed/ipc/IModuleResourceService.aidl",
+        "org/commposed/ipc/ResourceStat.aidl",
+        "org/commposed/ipc/ResourceChunk.aidl",
+    ))
     namespace = "org.commposed.daemonservice"
 }
 

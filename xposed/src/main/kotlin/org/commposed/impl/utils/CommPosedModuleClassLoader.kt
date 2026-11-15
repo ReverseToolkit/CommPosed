@@ -14,8 +14,9 @@ import java.nio.ByteBuffer
 import java.util.Collections
 import java.util.Enumeration
 import java.util.jar.JarFile
-import java.util.stream.Collectors
 import java.util.zip.ZipEntry
+import org.commposed.api.ModuleResources
+import org.commposed.impl.ModuleResourceClient
 import org.commposed.nativebridge.HookBridge
 import org.commposed.util.Log
 
@@ -27,6 +28,7 @@ import org.commposed.util.Log
 class CommPosedModuleClassLoader : ByteBufferDexClassLoader {
 
     private val apkPath: String
+    private val resources: ModuleResources?
     private val nativeLibraryDirs = mutableListOf<File>()
 
     @RequiresApi(Build.VERSION_CODES.Q)
@@ -35,8 +37,10 @@ class CommPosedModuleClassLoader : ByteBufferDexClassLoader {
         librarySearchPath: String?,
         parent: ClassLoader?,
         apkPath: String,
+        resources: ModuleResources?,
     ) : super(dexBuffers, librarySearchPath, parent) {
         this.apkPath = apkPath
+        this.resources = resources
         initNativeDirs(librarySearchPath)
     }
 
@@ -44,9 +48,11 @@ class CommPosedModuleClassLoader : ByteBufferDexClassLoader {
         dexBuffers: Array<ByteBuffer>,
         parent: ClassLoader?,
         apkPath: String,
+        resources: ModuleResources?,
         librarySearchPath: String?,
     ) : super(dexBuffers, parent) {
         this.apkPath = apkPath
+        this.resources = resources
         initNativeDirs(librarySearchPath)
     }
 
@@ -110,6 +116,10 @@ class CommPosedModuleClassLoader : ByteBufferDexClassLoader {
     }
 
     override fun findResource(name: String): URL? {
+        (resources as? ModuleResourceClient)?.let {
+            return it.url(name)
+        }
+
         return try {
             val urlHandler = CommPosedURLStreamHandler(apkPath)
             urlHandler.getEntryUrlOrNull(name)
@@ -143,44 +153,41 @@ class CommPosedModuleClassLoader : ByteBufferDexClassLoader {
             dexes: List<SharedMemory>,
             librarySearchPath: String,
             parent: ClassLoader?,
+            resources: ModuleResources? = null,
         ): ClassLoader {
-            val dexBuffers =
-                dexes
-                    .parallelStream()
-                    .map { dex ->
-                        try {
-                            dex.mapReadOnly()
-                        } catch (e: ErrnoException) {
-                            Log.w(TAG, "Cannot map $dex", e)
-                            null
-                        }
+            val buffers = mutableListOf<ByteBuffer>()
+            try {
+                // A missing secondary DEX invalidates the generation; never load a partial set.
+                dexes.forEach { buffers.add(it.mapReadOnly()) }
+                val cl =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        CommPosedModuleClassLoader(
+                            buffers.toTypedArray(),
+                            librarySearchPath,
+                            parent,
+                            apk,
+                            resources,
+                        )
+                    } else {
+                        CommPosedModuleClassLoader(
+                            buffers.toTypedArray(),
+                            parent,
+                            apk,
+                            resources,
+                            librarySearchPath,
+                        )
                     }
-                    .collect(Collectors.toList())
-                    .filterNotNull()
-                    .toTypedArray()
-
-            val cl =
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    CommPosedModuleClassLoader(
-                        dexBuffers,
-                        librarySearchPath,
-                        parent,
-                        apk,
-                    )
-                } else {
-                    CommPosedModuleClassLoader(
-                        dexBuffers,
-                        parent,
-                        apk,
-                        librarySearchPath,
-                    )
+                HookBridge.hideClassLoaderDex(cl)
+                return cl
+            } finally {
+                buffers.forEach { buffer ->
+                    runCatching { SharedMemory.unmap(buffer) }
+                        .onFailure { Log.w(TAG, "Cannot unmap DEX", it) }
                 }
-
-            dexBuffers.toList().parallelStream().forEach { SharedMemory.unmap(it) }
-            dexes.parallelStream().forEach { it.close() }
-
-            HookBridge.hideClassLoaderDex(cl)
-            return cl
+                dexes.forEach { dex ->
+                    runCatching { dex.close() }.onFailure { Log.w(TAG, "Cannot close DEX", it) }
+                }
+            }
         }
     }
 }

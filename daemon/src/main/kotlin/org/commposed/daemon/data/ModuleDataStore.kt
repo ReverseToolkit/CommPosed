@@ -1,0 +1,387 @@
+package org.commposed.daemon.data
+
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import org.commposed.ipc.ModuleDataFile
+import org.commposed.ipc.ModuleDataResult
+
+/** Daemon-owned persistent blobs. Logical leases never contain open files. */
+object ModuleDataStore {
+  private const val USER_QUOTA = 128L * 1024 * 1024
+  private const val GLOBAL_QUOTA = 1024L * 1024 * 1024
+  private const val IDLE = 5L * 60 * 1000
+  private val permits = Semaphore(4)
+  private val lock = Any()
+
+  private data class Lease(
+    val owner: String,
+    val moduleId: String,
+    val namespace: ModuleDatabase.DataNamespace,
+    val file: ModuleDatabase.DataFile?,
+    val path: String,
+    val expected: String?,
+    val blob: Path,
+    val created: Long = System.nanoTime(),
+    var touched: Long = System.nanoTime(),
+    var size: Long = 0,
+  )
+
+  private val reads = mutableMapOf<String, Lease>()
+  private val writes = mutableMapOf<String, Lease>()
+  private val maintenance = Executors.newSingleThreadScheduledExecutor()
+
+  init {
+    ZipModuleInstaller.privateDirectory(FileSystem.moduleDataPath)
+    synchronized(lock) { collectUnreferenced() }
+    maintenance.scheduleWithFixedDelay(
+      {
+        runCatching {
+          synchronized(lock) {
+            expire()
+            collectUnreferenced()
+          }
+        }
+      },
+      1,
+      1,
+      TimeUnit.MINUTES,
+    )
+  }
+
+  internal fun result(
+    status: Int = 0,
+    file: ModuleDatabase.DataFile? = null,
+    token: String? = null,
+    data: ByteArray = byteArrayOf(),
+  ) =
+    ModuleDataResult().apply {
+      this.status = status
+      this.file = file?.parcel()
+      this.token = token
+      this.data = data
+      files = emptyList()
+    }
+
+  private fun ModuleDatabase.DataFile.parcel() =
+    ModuleDataFile().apply {
+      path = this@parcel.path
+      size = this@parcel.size
+      sha256 = this@parcel.sha256
+      version = this@parcel.version
+    }
+
+  internal fun <T> execute(action: () -> T): T {
+    if (!permits.tryAcquire()) throw ModuleFileFailure(ModuleFileStatus.BUSY)
+    try {
+      return synchronized(lock) {
+        expire()
+        action()
+      }
+    } finally {
+      permits.release()
+    }
+  }
+
+  private fun fail(status: Int): Nothing = throw ModuleFileFailure(status)
+
+  private fun checkPath(path: String) {
+    if (!ZipModuleArchive.validPath(path)) fail(ModuleFileStatus.INVALID_PATH)
+  }
+
+  private fun root(moduleId: String, ns: ModuleDatabase.DataNamespace): Path =
+    FileSystem.moduleDataPath.resolve(moduleId).resolve(ns.user).resolve(ns.mid.toString())
+
+  private fun namespaceRoot(moduleId: String, ns: ModuleDatabase.DataNamespace): Path =
+    root(moduleId, ns)
+      .resolve(
+        if (ns.area == 0) "shared" else "hosts/${ZipModuleArchive.digest(ns.host.toByteArray())}"
+      )
+
+  private fun blob(moduleId: String, file: ModuleDatabase.DataFile): Path =
+    namespaceRoot(moduleId, file.namespace).resolve("blobs/${file.blob}")
+
+  internal fun stat(ns: ModuleDatabase.DataNamespace, path: String): ModuleDataResult {
+    checkPath(path)
+    return result(file = ModuleDatabase.dataFile(ns, path) ?: fail(ModuleFileStatus.NOT_FOUND))
+  }
+
+  internal fun list(
+    ns: ModuleDatabase.DataNamespace,
+    prefix: String,
+    after: String?,
+    limit: Int,
+  ): ModuleDataResult {
+    if (prefix.isNotEmpty()) checkPath(prefix.removeSuffix("/"))
+    if (
+      limit !in 1..128 || after != null && after.isNotEmpty() && !ZipModuleArchive.validPath(after)
+    )
+      fail(ModuleFileStatus.INVALID_RANGE)
+    val files = ModuleDatabase.listDataFiles(ns, prefix, after ?: "", limit + 1)
+    return result().apply {
+      this.files = files.take(limit).map { it.parcel() }
+      nextPageToken = if (files.size > limit) files[limit - 1].path else null
+    }
+  }
+
+  internal fun openRead(
+    owner: String,
+    moduleId: String,
+    ns: ModuleDatabase.DataNamespace,
+    path: String,
+  ): ModuleDataResult {
+    checkPath(path)
+    if (
+      reads.size >= 256 ||
+        reads.values.count { it.owner.substringBefore('/') == owner.substringBefore('/') } >= 16
+    )
+      fail(ModuleFileStatus.BUSY)
+    val file = ModuleDatabase.dataFile(ns, path) ?: fail(ModuleFileStatus.NOT_FOUND)
+    val token = UUID.randomUUID().toString()
+    reads[token] = Lease(owner, moduleId, ns, file, path, null, blob(moduleId, file))
+    return result(file = file, token = token)
+  }
+
+  internal fun read(owner: String, token: String, offset: Long, length: Int): ModuleDataResult {
+    val lease =
+      reads[token]?.takeIf { it.owner == owner } ?: fail(ModuleFileStatus.SNAPSHOT_EXPIRED)
+    val file = lease.file!!
+    if (offset < 0 || offset > file.size || length !in 1..65536)
+      fail(ModuleFileStatus.INVALID_RANGE)
+    lease.touched = System.nanoTime()
+    val size = minOf(length.toLong(), file.size - offset).toInt()
+    val data = ByteArray(size)
+    RandomAccessFile(lease.blob.toFile(), "r").use {
+      if (it.length() != file.size) fail(ModuleFileStatus.IO_ERROR)
+      it.seek(offset)
+      it.readFully(data)
+    }
+    return result(data = data)
+  }
+
+  internal fun beginWrite(
+    owner: String,
+    moduleId: String,
+    ns: ModuleDatabase.DataNamespace,
+    path: String,
+    expected: String,
+  ): ModuleDataResult {
+    checkPath(path)
+    if (expected.length > 128) fail(ModuleFileStatus.INVALID_RANGE)
+    if (
+      writes.size >= 16 ||
+        writes.values.count { it.owner.substringBefore('/') == owner.substringBefore('/') } >= 2 ||
+        writes.values.count { it.namespace.mid == ns.mid && it.namespace.user == ns.user } >= 4
+    )
+      fail(ModuleFileStatus.BUSY)
+    if ((ModuleDatabase.dataFile(ns, path)?.version ?: "") != expected)
+      fail(ModuleFileStatus.CONFLICT)
+    val directory = namespaceRoot(moduleId, ns).resolve("staging")
+    ZipModuleInstaller.privateDirectory(directory)
+    val file = Files.createTempFile(directory, "write-", ".tmp")
+    val token = UUID.randomUUID().toString()
+    writes[token] = Lease(owner, moduleId, ns, null, path, expected, file)
+    return result(token = token)
+  }
+
+  internal fun write(
+    owner: String,
+    token: String,
+    offset: Long,
+    data: ByteArray,
+  ): ModuleDataResult {
+    val lease =
+      writes[token]?.takeIf { it.owner == owner } ?: fail(ModuleFileStatus.SNAPSHOT_EXPIRED)
+    if (offset != lease.size || data.size !in 1..65536) fail(ModuleFileStatus.INVALID_RANGE)
+    if (lease.size > ZipModuleArchive.MAX_FILE - data.size) fail(ModuleFileStatus.QUOTA_EXCEEDED)
+    val userRoot = FileSystem.moduleDataPath.resolve(lease.moduleId).resolve(lease.namespace.user)
+    if (
+      ZipModuleInstaller.treeBytes(userRoot) > USER_QUOTA - data.size ||
+        ZipModuleInstaller.treeBytes(FileSystem.moduleDataPath) > GLOBAL_QUOTA - data.size
+    )
+      fail(ModuleFileStatus.QUOTA_EXCEEDED)
+    RandomAccessFile(lease.blob.toFile(), "rw").use {
+      if (it.length() != offset) fail(ModuleFileStatus.IO_ERROR)
+      try {
+        it.seek(offset)
+        it.write(data)
+      } catch (failure: Exception) {
+        it.setLength(offset)
+        throw failure
+      }
+    }
+    lease.size += data.size
+    lease.touched = System.nanoTime()
+    return result()
+  }
+
+  internal fun commit(owner: String, token: String): ModuleDataResult {
+    val lease =
+      writes[token]?.takeIf { it.owner == owner } ?: fail(ModuleFileStatus.SNAPSHOT_EXPIRED)
+    val old = ModuleDatabase.dataFile(lease.namespace, lease.path)
+    if ((old?.version ?: "") != lease.expected) fail(ModuleFileStatus.CONFLICT)
+    val directory = namespaceRoot(lease.moduleId, lease.namespace).resolve("blobs")
+    ZipModuleInstaller.privateDirectory(directory)
+    val name = UUID.randomUUID().toString()
+    val destination = directory.resolve(name)
+    FileOutputStream(lease.blob.toFile(), true).use { it.fd.sync() }
+    val file =
+      ModuleDatabase.DataFile(
+        lease.namespace,
+        lease.path,
+        name,
+        UUID.randomUUID().toString(),
+        lease.size,
+        ZipModuleArchive.digest(lease.blob.toFile()),
+      )
+    Files.move(lease.blob, destination, StandardCopyOption.ATOMIC_MOVE)
+    try {
+      ZipModuleInstaller.syncDirectory(directory)
+      if (!ModuleDatabase.putDataFile(file, lease.expected!!)) fail(ModuleFileStatus.CONFLICT)
+    } catch (failure: Throwable) {
+      Files.deleteIfExists(destination)
+      writes.remove(token)
+      throw failure
+    }
+    writes.remove(token)
+    if (old != null) deleteUnusedBlob(lease.moduleId, old)
+    return result(file = file)
+  }
+
+  internal fun delete(
+    moduleId: String,
+    ns: ModuleDatabase.DataNamespace,
+    path: String,
+    expected: String,
+  ): ModuleDataResult {
+    checkPath(path)
+    val old = ModuleDatabase.dataFile(ns, path) ?: fail(ModuleFileStatus.NOT_FOUND)
+    if (!ModuleDatabase.deleteDataFile(old, expected)) fail(ModuleFileStatus.CONFLICT)
+    deleteUnusedBlob(moduleId, old)
+    return result()
+  }
+
+  internal fun release(owner: String, token: String) {
+    writes[token]
+      ?.takeIf { it.owner == owner }
+      ?.let {
+        writes.remove(token)
+        Files.deleteIfExists(it.blob)
+      }
+    reads[token]
+      ?.takeIf { it.owner == owner }
+      ?.let {
+        reads.remove(token)
+        if (ModuleDatabase.dataFile(it.namespace, it.path)?.blob != it.file!!.blob)
+          deleteUnusedBlob(it.moduleId, it.file)
+      }
+  }
+
+  fun releaseOwner(owner: String) =
+    synchronized(lock) {
+      (reads.filterValues { it.owner == owner }.keys +
+          writes.filterValues { it.owner == owner }.keys)
+        .toList()
+        .forEach { release(owner, it) }
+    }
+
+  private fun deleteUnusedBlob(moduleId: String, file: ModuleDatabase.DataFile) {
+    val path = blob(moduleId, file)
+    if (reads.values.none { it.blob == path }) Files.deleteIfExists(path)
+  }
+
+  private fun expire() {
+    val now = System.nanoTime()
+    val expired =
+      reads
+        .filterValues {
+          (now - it.touched) / 1_000_000 > IDLE || (now - it.created) / 1_000_000 > 60L * 60 * 1000
+        }
+        .keys
+        .toList() +
+        writes
+          .filterValues {
+            (now - it.touched) / 1_000_000 > IDLE ||
+              (now - it.created) / 1_000_000 > 30L * 60 * 1000
+          }
+          .keys
+          .toList()
+    expired.forEach { token -> (reads[token] ?: writes[token])?.let { release(it.owner, token) } }
+  }
+
+  private fun collectUnreferenced() {
+    val referenced = ModuleDatabase.referencedDataBlobs()
+    val active = reads.values.mapTo(hashSetOf()) { it.blob } + writes.values.map { it.blob }
+    Files.walk(FileSystem.moduleDataPath).use { paths ->
+      paths
+        .filter { Files.isRegularFile(it) }
+        .forEach {
+          if (it !in active && it.fileName.toString() !in referenced) Files.deleteIfExists(it)
+        }
+    }
+  }
+
+  fun removeUser(userId: Int) =
+    synchronized(lock) {
+      if (userId < 0) return@synchronized
+      (reads + writes)
+        .filterValues { it.namespace.user.startsWith("$userId-") }
+        .forEach { (token, lease) -> release(lease.owner, token) }
+      ModuleDatabase.removeUserData(userId)
+      Files.list(FileSystem.moduleDataPath).use { modules ->
+        modules.forEach { module ->
+          Files.list(module).use { users ->
+            users
+              .filter { it.fileName.toString().startsWith("$userId-") }
+              .forEach { it.toFile().deleteRecursively() }
+          }
+        }
+      }
+      org.commposed.daemon.data.ConfigCache.requestCacheUpdate()
+    }
+
+  fun usage(moduleId: String, userId: Int): Long =
+    synchronized(lock) {
+      if (!ZipModuleArchive.moduleIdPattern.matches(moduleId) || userId < 0) return@synchronized 0L
+      val root = FileSystem.moduleDataPath.resolve(moduleId)
+      if (!Files.exists(root)) 0L
+      else
+        Files.list(root).use { users ->
+          users
+            .filter { it.fileName.toString().startsWith("$userId-") }
+            .mapToLong { ZipModuleInstaller.treeBytes(it) }
+            .sum()
+        }
+    }
+
+  fun clear(moduleId: String, userId: Int, host: String?): Boolean =
+    synchronized(lock) {
+      val record =
+        ModuleDatabase.moduleRecord(moduleId)?.takeIf { it.source == 1 }
+          ?: return@synchronized false
+      if (userId < 0) return@synchronized false
+      val affected =
+        (reads + writes).filterValues {
+          it.namespace.mid == record.mid && it.namespace.user.startsWith("$userId-")
+        }
+      affected.forEach { (token, lease) -> release(lease.owner, token) }
+      ModuleDatabase.clearData(record.mid, userId, host)
+      collectUnreferenced()
+      true
+    }
+
+  fun removeModule(moduleId: String) =
+    synchronized(lock) {
+      (reads + writes)
+        .filterValues { it.moduleId == moduleId }
+        .forEach { (token, lease) -> release(lease.owner, token) }
+      FileSystem.moduleDataPath.resolve(moduleId).toFile().deleteRecursively()
+      Unit
+    }
+}

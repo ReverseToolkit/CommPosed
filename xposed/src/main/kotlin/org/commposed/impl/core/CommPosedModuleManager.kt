@@ -17,8 +17,11 @@ import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
+import org.commposed.api.internal.ModuleBindings
 import org.commposed.impl.CommPosedContext
 import org.commposed.impl.CommPosedLifecycleManager
+import org.commposed.impl.ModuleResourceClient
+import org.commposed.impl.ModuleStorageClient
 import org.commposed.impl.hooks.CommPosedHookBuilder
 import org.commposed.impl.utils.CommPosedModuleClassLoader
 import org.commposed.ipc.HotReloadOutcome
@@ -59,6 +62,7 @@ object CommPosedModuleManager {
         entries: List<XposedModule>,
         val isSystemServer: Boolean,
         val processName: String,
+        val zipNative: Boolean,
     ) {
         private val entryRefs = entries.map { WeakReference(it) }
 
@@ -117,23 +121,41 @@ object CommPosedModuleManager {
         isSystemServer: Boolean,
         processName: String,
     ): Pair<Generation, List<XposedModule>>? {
+        var registered: ClassLoader? = null
+        var accepted = false
         try {
             Log.d(TAG, "Loading module ${module.packageName}")
 
             // Construct the native library search path
+            val resources =
+                if (module.sourceType == 1)
+                    ModuleResourceClient(
+                        module.packageName,
+                        module.revision!!,
+                        module.resourceService ?: error("Missing resource service"),
+                    )
+                else null
             val librarySearchPath = buildString {
                 // In system_server the in-APK entries below can only ever be refused: /data/app is
                 // apk_data_file, which that domain may read and map but never execute. The daemon
                 // stages a copy under a label we own for exactly this reason, and it has to come
                 // first, because findLibrary answers with the first candidate it can open.
-                if (isSystemServer) {
+                if (isSystemServer && module.sourceType == 0) {
                     module.code.nativeLibraryDir?.let { append(it).append(File.pathSeparator) }
                 }
                 val abis =
                     if (Process.is64Bit()) Build.SUPPORTED_64_BIT_ABIS
                     else Build.SUPPORTED_32_BIT_ABIS
                 for (abi in abis) {
-                    append(module.apkPath).append("!/lib/").append(abi).append(File.pathSeparator)
+                    if (module.sourceType == 1) {
+                        module.code.nativeLibraryRoot?.let {
+                            append(it).append('/').append(abi).append(File.pathSeparator)
+                        }
+                    } else
+                        append(module.apkPath)
+                            .append("!/lib/")
+                            .append(abi)
+                            .append(File.pathSeparator)
                 }
             }
 
@@ -145,6 +167,7 @@ object CommPosedModuleManager {
                     module.code.preLoadedDexes,
                     librarySearchPath,
                     initLoader,
+                    resources,
                 )
 
             // Security/Integrity Check: Ensure the module isn't bundling its own API classes
@@ -154,6 +177,15 @@ object CommPosedModuleManager {
             ) {
                 Log.e(TAG, "The Xposed API classes are compiled into ${module.packageName}")
                 return null
+            }
+
+            if (resources != null) {
+                ModuleBindings.register(
+                    moduleClassLoader,
+                    resources,
+                    ModuleStorageClient(module.dataService ?: error("Missing data service")),
+                )
+                registered = moduleClassLoader
             }
 
             // Create the Context that will be injected into the module
@@ -221,11 +253,15 @@ object CommPosedModuleManager {
                     entries,
                     isSystemServer,
                     processName,
+                    module.sourceType == 1 && module.code.nativeLibraryRoot != null,
                 )
+            accepted = true
             return generation to entries
         } catch (e: Throwable) {
             Log.e(TAG, "Fatal error loading module ${module.packageName}", e)
             return null
+        } finally {
+            if (!accepted) registered?.let { ModuleBindings.unregister(it) }
         }
     }
 
@@ -266,6 +302,11 @@ object CommPosedModuleManager {
                 ?: return unsupported(
                     "$packageName is not loaded in ${CommPosedServiceClient.processName}"
                 )
+        if (
+            newModule.sourceType == 1 && (old.zipNative || newModule.code.nativeLibraryRoot != null)
+        ) {
+            return unsupported("ZIP modules with native libraries require a process restart")
+        }
         if (newModule.code.moduleClassNames.size != 1) {
             return unsupported("$packageName does not declare exactly one Java entry class")
         }
@@ -307,11 +348,13 @@ object CommPosedModuleManager {
                 oldEntries.all { it.onHotReloading(reloadingParam) }
             } catch (t: Throwable) {
                 old.context.unfreeze()
+                ModuleBindings.unregister(newGeneration.classLoader)
                 Log.e(TAG, "onHotReloading of $packageName threw", t)
                 return failed(describe(t))
             }
         if (!accepted) {
             old.context.unfreeze()
+            ModuleBindings.unregister(newGeneration.classLoader)
             Log.d(TAG, "$packageName refused the hot reload")
             return refusal()
         }

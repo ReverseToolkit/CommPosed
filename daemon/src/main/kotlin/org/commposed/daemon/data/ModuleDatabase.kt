@@ -2,9 +2,12 @@ package org.commposed.daemon.data
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
-import org.commposed.util.Log
-import org.commposed.ipc.ScopeEntry
+import com.google.gson.Gson
 import org.commposed.daemon.system.NotificationManager
+import org.commposed.daemon.system.getInstalledPackagesFromAllUsers
+import org.commposed.ipc.ScopeEntry
+import org.commposed.ipc.ZipModuleInfo
+import org.commposed.util.Log
 
 private const val TAG = "CommPosedModuleDatabase"
 
@@ -18,12 +21,12 @@ private const val TAG = "CommPosedModuleDatabase"
  * The distinction from [ConfigCache] is the whole point of splitting them, and getting it wrong has
  * already cost one bug. There are two different notions of "module" in this daemon:
  *
- *  * **Configuration**, here: what was asked for. Cheap, transactional, and it must always answer a
- *    reader with the reader's own writes already applied.
- *  * **Realisation**, in [ConfigCache]: what can actually be loaded into a process right now — the
- *    resolved APK path, the parsed DEX, the app id. Expensive to build (package manager calls, zip
- *    reads and DEX parsing; measured at 39 ms for five modules) and therefore rebuilt off the
- *    binder thread, coalesced, and *eventually* consistent.
+ * * **Configuration**, here: what was asked for. Cheap, transactional, and it must always answer a
+ *   reader with the reader's own writes already applied.
+ * * **Realisation**, in [ConfigCache]: what can actually be loaded into a process right now — the
+ *   resolved APK path, the parsed DEX, the app id. Expensive to build (package manager calls, zip
+ *   reads and DEX parsing; measured at 39 ms for five modules) and therefore rebuilt off the binder
+ *   thread, coalesced, and *eventually* consistent.
  *
  * `enabledModules()` used to be answered from the realisation, which is a configuration question
  * asked of a store that is allowed to lag. The manager enabled a module, read back immediately, and
@@ -39,27 +42,436 @@ object ModuleDatabase {
   /** The one database handle. [ConfigCache], [PreferenceStore] and the CLI all borrow it. */
   val dbHelper = Database()
 
+  private val gson = Gson()
+
+  data class ModuleRecord(
+    val mid: Long,
+    val source: Int,
+    val revision: String?,
+    val path: String,
+    val enabled: Boolean,
+  )
+
+  data class ZipVersion(
+    val manifest: ZipModuleArchive.Manifest,
+    val path: String,
+    val nativeRoot: String?,
+    val createdAt: Long,
+  )
+
+  data class InstallTaskRow(
+    val id: String,
+    val requestId: String,
+    val state: Int,
+    val createdAt: Long,
+    val payload: String,
+  )
+
+  fun moduleRecord(id: String, db: SQLiteDatabase = dbHelper.readableDatabase): ModuleRecord? =
+    db
+      .rawQuery(
+        "SELECT mid,source_type,active_revision,apk_path,enabled FROM modules WHERE module_pkg_name=?",
+        arrayOf(id),
+      )
+      .use {
+        if (!it.moveToFirst()) null
+        else
+          ModuleRecord(
+            it.getLong(0),
+            it.getInt(1),
+            it.getString(2),
+            it.getString(3),
+            it.getInt(4) != 0,
+          )
+      }
+
+  fun zipVersion(id: String, revision: String): ZipVersion? =
+    dbHelper.readableDatabase
+      .rawQuery(
+        "SELECT manifest,archive_path,native_root,created_at FROM zip_versions WHERE module_id=? AND revision=?",
+        arrayOf(id, revision),
+      )
+      .use {
+        if (!it.moveToFirst()) null
+        else
+          ZipVersion(
+            gson.fromJson(it.getString(0), ZipModuleArchive.Manifest::class.java),
+            it.getString(1),
+            it.getString(2),
+            it.getLong(3),
+          )
+      }
+
+  fun zipModule(id: String): ZipVersion? =
+    moduleRecord(id)?.takeIf { it.source == 1 }?.revision?.let { zipVersion(id, it) }
+
+  fun zipModules(): List<ZipModuleInfo> =
+    dbHelper.readableDatabase
+      .rawQuery(
+        "SELECT module_pkg_name FROM modules WHERE source_type=1 ORDER BY module_pkg_name",
+        null,
+      )
+      .use { cursor ->
+        buildList {
+          while (cursor.moveToNext()) zipModule(cursor.getString(0))?.let { add(zipInfo(it)) }
+        }
+      }
+
+  fun zipInfo(version: ZipVersion): ZipModuleInfo =
+    ZipModuleInfo().apply {
+      val manifest = version.manifest
+      moduleId = manifest.id
+      name = manifest.name
+      this.version = manifest.version
+      versionCode = manifest.versionCode
+      description = manifest.description
+      author = manifest.author
+      revision = manifest.revision
+      icon = manifest.icon
+      publishedRevision = ConfigCache.state.modules[manifest.id]?.revision
+      minApiVersion = manifest.minApiVersion
+      targetApiVersion = manifest.targetApiVersion
+      staticScope = manifest.staticScope
+      declaredScope = manifest.scope.toTypedArray()
+      enabled = moduleRecord(manifest.id)?.enabled == true
+      installedAt = version.createdAt
+    }
+
+  fun installTasks(): List<InstallTaskRow> =
+    dbHelper.readableDatabase
+      .rawQuery("SELECT task_id,request_id,state,created_at,payload FROM zip_install_tasks", null)
+      .use { cursor ->
+        buildList {
+          while (cursor.moveToNext()) add(
+            InstallTaskRow(
+              cursor.getString(0),
+              cursor.getString(1),
+              cursor.getInt(2),
+              cursor.getLong(3),
+              cursor.getString(4),
+            )
+          )
+        }
+      }
+
+  fun saveInstallTask(row: InstallTaskRow, db: SQLiteDatabase = dbHelper.writableDatabase) {
+    db
+      .insertWithOnConflict(
+        "zip_install_tasks",
+        null,
+        ContentValues().apply {
+          put("task_id", row.id)
+          put("request_id", row.requestId)
+          put("state", row.state)
+          put("created_at", row.createdAt)
+          put("payload", row.payload)
+        },
+        SQLiteDatabase.CONFLICT_REPLACE,
+      )
+      .also { check(it != -1L) }
+  }
+
+  fun pruneInstallTasks(cutoff: Long) {
+    dbHelper.writableDatabase.execSQL(
+      "DELETE FROM zip_install_tasks WHERE state>=4 AND (created_at<? OR task_id NOT IN (SELECT task_id FROM zip_install_tasks ORDER BY created_at DESC LIMIT 1000))",
+      arrayOf(cutoff),
+    )
+  }
+
+  /** Files are durable before this transaction; configuration and task result move together. */
+  fun commitZipVersion(version: ZipVersion, expected: ModuleRecord?, task: InstallTaskRow) {
+    val manifest = version.manifest
+    val db = dbHelper.writableDatabase
+    db.beginTransaction()
+    try {
+      val current = moduleRecord(manifest.id, db)
+      check(
+        current?.mid == expected?.mid &&
+          current?.source == expected?.source &&
+          current?.revision == expected?.revision
+      ) {
+        "STALE_STATE"
+      }
+      check(current == null || current.source == 1) { "SOURCE_CONFLICT" }
+      val now = System.currentTimeMillis()
+      current
+        ?.revision
+        ?.takeIf { it != manifest.revision }
+        ?.let { previous ->
+          db.execSQL(
+            "UPDATE zip_versions SET retired_boot_id=? WHERE module_id=? AND revision=?",
+            arrayOf(FileSystem.bootId, manifest.id, previous),
+          )
+        }
+      val values =
+        ContentValues().apply {
+          put("module_id", manifest.id)
+          put("revision", manifest.revision)
+          put("manifest", gson.toJson(manifest))
+          put("archive_path", version.path)
+          put("native_root", version.nativeRoot)
+          put("created_at", version.createdAt)
+          put("activated_at", now)
+          putNull("retired_boot_id")
+        }
+      check(
+        db.insertWithOnConflict("zip_versions", null, values, SQLiteDatabase.CONFLICT_REPLACE) !=
+          -1L
+      )
+      val module =
+        ContentValues().apply {
+          put("module_pkg_name", manifest.id)
+          put("apk_path", version.path)
+          put("source_type", 1)
+          put("active_revision", manifest.revision)
+        }
+      if (current == null) check(db.insertOrThrow("modules", null, module) != -1L)
+      else check(db.update("modules", module, "mid=?", arrayOf(current.mid.toString())) == 1)
+      if (manifest.staticScope) {
+        val mid = moduleRecord(manifest.id, db)!!.mid
+        val placeholders = manifest.scope.joinToString(",") { "?" }
+        db.delete(
+          "scope",
+          "mid=? AND app_pkg_name NOT IN ($placeholders)",
+          arrayOf(mid.toString(), *manifest.scope.toTypedArray()),
+        )
+      }
+      saveInstallTask(task, db)
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
+    ConfigCache.requestCacheUpdate()
+  }
+
+  fun retireZipModule(id: String): Boolean {
+    val db = dbHelper.writableDatabase
+    db.beginTransaction()
+    try {
+      if (moduleRecord(id, db)?.source != 1) return false
+      db.execSQL(
+        "UPDATE zip_versions SET retired_boot_id=COALESCE(retired_boot_id,?) WHERE module_id=?",
+        arrayOf(FileSystem.bootId, id),
+      )
+      check(db.delete("modules", "module_pkg_name=? AND source_type=1", arrayOf(id)) == 1)
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
+    ConfigCache.requestCacheUpdate()
+    return true
+  }
+
+  fun reclaimableZipVersions(): List<ZipVersion> =
+    dbHelper.readableDatabase
+      .rawQuery(
+        """
+      SELECT v.manifest,v.archive_path,v.native_root,v.created_at FROM zip_versions v
+      WHERE v.retired_boot_id IS NOT NULL AND v.retired_boot_id != ?
+      AND NOT EXISTS(SELECT 1 FROM modules m WHERE m.module_pkg_name=v.module_id AND m.active_revision=v.revision)
+      AND (NOT EXISTS(SELECT 1 FROM modules m WHERE m.module_pkg_name=v.module_id)
+           OR v.revision != (SELECT p.revision FROM zip_versions p WHERE p.module_id=v.module_id AND p.retired_boot_id IS NOT NULL ORDER BY p.activated_at DESC LIMIT 1))
+      """,
+        arrayOf(FileSystem.bootId),
+      )
+      .use { cursor ->
+        buildList {
+          while (cursor.moveToNext()) add(
+            ZipVersion(
+              gson.fromJson(cursor.getString(0), ZipModuleArchive.Manifest::class.java),
+              cursor.getString(1),
+              cursor.getString(2),
+              cursor.getLong(3),
+            )
+          )
+        }
+      }
+
+  fun forgetZipVersion(id: String, revision: String) {
+    dbHelper.writableDatabase.delete(
+      "zip_versions",
+      "module_id=? AND revision=?",
+      arrayOf(id, revision),
+    )
+  }
+
+  data class DataNamespace(val mid: Long, val user: String, val area: Int, val host: String) {
+    fun args() = arrayOf(mid.toString(), user, area.toString(), host)
+  }
+
+  data class DataFile(
+    val namespace: DataNamespace,
+    val path: String,
+    val blob: String,
+    val version: String,
+    val size: Long,
+    val sha256: String,
+  )
+
+  private const val DATA_NAMESPACE = "mid=? AND user_identity=? AND area=? AND host=?"
+
+  fun dataEpoch(mid: Long, user: String): String {
+    val db = dbHelper.writableDatabase
+    db.insertWithOnConflict(
+      "module_data_epochs",
+      null,
+      ContentValues().apply {
+        put("mid", mid)
+        put("user_identity", user)
+        put("epoch", java.util.UUID.randomUUID().toString())
+      },
+      SQLiteDatabase.CONFLICT_IGNORE,
+    )
+    return db
+      .rawQuery(
+        "SELECT epoch FROM module_data_epochs WHERE mid=? AND user_identity=?",
+        arrayOf(mid.toString(), user),
+      )
+      .use {
+        check(it.moveToFirst())
+        it.getString(0)
+      }
+  }
+
+  fun dataFile(namespace: DataNamespace, path: String): DataFile? =
+    dbHelper.readableDatabase
+      .rawQuery(
+        "SELECT path,blob,version,size,sha256 FROM module_data_files WHERE $DATA_NAMESPACE AND path=?",
+        arrayOf(*namespace.args(), path),
+      )
+      .use {
+        if (!it.moveToFirst()) null
+        else
+          DataFile(
+            namespace,
+            it.getString(0),
+            it.getString(1),
+            it.getString(2),
+            it.getLong(3),
+            it.getString(4),
+          )
+      }
+
+  fun listDataFiles(
+    namespace: DataNamespace,
+    prefix: String,
+    after: String,
+    limit: Int,
+  ): List<DataFile> =
+    dbHelper.readableDatabase
+      .rawQuery(
+        "SELECT path,blob,version,size,sha256 FROM module_data_files WHERE $DATA_NAMESPACE AND substr(CAST(path AS BLOB),1,?)=CAST(? AS BLOB) AND path>? ORDER BY path LIMIT ?",
+        arrayOf(
+          *namespace.args(),
+          prefix.toByteArray(Charsets.UTF_8).size.toString(),
+          prefix,
+          after,
+          limit.toString(),
+        ),
+      )
+      .use { cursor ->
+        buildList {
+          while (cursor.moveToNext()) add(
+            DataFile(
+              namespace,
+              cursor.getString(0),
+              cursor.getString(1),
+              cursor.getString(2),
+              cursor.getLong(3),
+              cursor.getString(4),
+            )
+          )
+        }
+      }
+
+  fun putDataFile(file: DataFile, expected: String): Boolean {
+    val db = dbHelper.writableDatabase
+    db.beginTransaction()
+    try {
+      if ((dataFile(file.namespace, file.path)?.version ?: "") != expected) return false
+      val values =
+        ContentValues().apply {
+          put("mid", file.namespace.mid)
+          put("user_identity", file.namespace.user)
+          put("area", file.namespace.area)
+          put("host", file.namespace.host)
+          put("path", file.path)
+          put("blob", file.blob)
+          put("version", file.version)
+          put("size", file.size)
+          put("sha256", file.sha256)
+        }
+      check(
+        db.insertWithOnConflict(
+          "module_data_files",
+          null,
+          values,
+          SQLiteDatabase.CONFLICT_REPLACE,
+        ) != -1L
+      )
+      db.setTransactionSuccessful()
+      return true
+    } finally {
+      db.endTransaction()
+    }
+  }
+
+  fun deleteDataFile(file: DataFile, expected: String): Boolean =
+    dbHelper.writableDatabase.delete(
+      "module_data_files",
+      "$DATA_NAMESPACE AND path=? AND version=?",
+      arrayOf(*file.namespace.args(), file.path, expected),
+    ) == 1
+
+  fun referencedDataBlobs(): Set<String> =
+    dbHelper.readableDatabase.rawQuery("SELECT blob FROM module_data_files", null).use { cursor ->
+      buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) }
+    }
+
+  fun clearData(mid: Long, userId: Int, host: String?) {
+    val db = dbHelper.writableDatabase
+    db.beginTransaction()
+    try {
+      val args = arrayOf(mid.toString(), "$userId-%")
+      val where = "mid=? AND user_identity LIKE ?"
+      db.delete(
+        "module_data_files",
+        if (host == null) where else "$where AND area=1 AND host=?",
+        if (host == null) args else arrayOf(*args, host),
+      )
+      db.execSQL(
+        "UPDATE module_data_epochs SET epoch=? WHERE $where",
+        arrayOf(java.util.UUID.randomUUID().toString(), *args),
+      )
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
+  }
+
   fun getModuleScope(packageName: String): MutableList<ScopeEntry>? {
     if (packageName == "lspd") return null
     val result = mutableListOf<ScopeEntry>()
     dbHelper.readableDatabase
-        .query(
-            "scope INNER JOIN modules ON scope.mid = modules.mid",
-            arrayOf("app_pkg_name", "user_id"),
-            "modules.module_pkg_name = ?",
-            arrayOf(packageName),
-            null,
-            null,
-            null)
-        .use { cursor ->
-          while (cursor.moveToNext()) {
-            result.add(
-                ScopeEntry().apply {
-                  this.packageName = cursor.getString(0)
-                  this.userId = cursor.getInt(1)
-                })
-          }
+      .query(
+        "scope INNER JOIN modules ON scope.mid = modules.mid",
+        arrayOf("app_pkg_name", "user_id"),
+        "modules.module_pkg_name = ?",
+        arrayOf(packageName),
+        null,
+        null,
+        null,
+      )
+      .use { cursor ->
+        while (cursor.moveToNext()) {
+          result.add(
+            ScopeEntry().apply {
+              this.packageName = cursor.getString(0)
+              this.userId = cursor.getInt(1)
+            }
+          )
         }
+      }
     return result
   }
 
@@ -73,15 +485,16 @@ object ModuleDatabase {
     if (packageName == "lspd") return false
 
     return dbHelper.readableDatabase
-        .rawQuery(
-            """
-            SELECT 1 FROM auto_include a
-            JOIN modules m ON m.mid = a.mid
-            WHERE m.module_pkg_name = ? AND a.user_id = ?
-            """
-                .trimIndent(),
-            arrayOf(packageName, userId.toString()))
-        .use { it.moveToFirst() }
+      .rawQuery(
+        """
+        SELECT 1 FROM auto_include a
+        JOIN modules m ON m.mid = a.mid
+        WHERE m.module_pkg_name = ? AND a.user_id = ?
+        """
+          .trimIndent(),
+        arrayOf(packageName, userId.toString()),
+      )
+      .use { it.moveToFirst() }
   }
 
   /**
@@ -91,20 +504,21 @@ object ModuleDatabase {
   fun modulesIncludingNewApps(userId: Int): List<String> {
     val result = mutableListOf<String>()
     dbHelper.readableDatabase
-        .rawQuery(
-            """
-            SELECT m.module_pkg_name FROM auto_include a
-            JOIN modules m ON m.mid = a.mid
-            WHERE a.user_id = ?
-            """
-                .trimIndent(),
-            arrayOf(userId.toString()))
-        .use { cursor ->
-          while (cursor.moveToNext()) {
-            val pkgName = cursor.getString(0)
-            if (pkgName != "lspd") result.add(pkgName)
-          }
+      .rawQuery(
+        """
+        SELECT m.module_pkg_name FROM auto_include a
+        JOIN modules m ON m.mid = a.mid
+        WHERE a.user_id = ?
+        """
+          .trimIndent(),
+        arrayOf(userId.toString()),
+      )
+      .use { cursor ->
+        while (cursor.moveToNext()) {
+          val pkgName = cursor.getString(0)
+          if (pkgName != "lspd") result.add(pkgName)
         }
+      }
     return result
   }
 
@@ -124,12 +538,20 @@ object ModuleDatabase {
   fun enabledModuleRows(): List<EnabledModuleRow> {
     val rows = mutableListOf<EnabledModuleRow>()
     dbHelper.readableDatabase
-        .query("modules", arrayOf("module_pkg_name", "apk_path"), "enabled = 1", null, null, null, null)
-        .use { cursor ->
-          while (cursor.moveToNext()) {
-            rows += EnabledModuleRow(cursor.getString(0), cursor.getString(1))
-          }
+      .query(
+        "modules",
+        arrayOf("module_pkg_name", "apk_path"),
+        "enabled = 1",
+        null,
+        null,
+        null,
+        null,
+      )
+      .use { cursor ->
+        while (cursor.moveToNext()) {
+          rows += EnabledModuleRow(cursor.getString(0), cursor.getString(1))
         }
+      }
     return rows
   }
 
@@ -137,19 +559,20 @@ object ModuleDatabase {
   fun enabledScopeRows(): List<ScopeRow> {
     val rows = mutableListOf<ScopeRow>()
     dbHelper.readableDatabase
-        .query(
-            "scope INNER JOIN modules ON scope.mid = modules.mid",
-            arrayOf("app_pkg_name", "module_pkg_name", "user_id"),
-            "enabled = 1",
-            null,
-            null,
-            null,
-            null)
-        .use { cursor ->
-          while (cursor.moveToNext()) {
-            rows += ScopeRow(cursor.getString(0), cursor.getString(1), cursor.getInt(2))
-          }
+      .query(
+        "scope INNER JOIN modules ON scope.mid = modules.mid",
+        arrayOf("app_pkg_name", "module_pkg_name", "user_id"),
+        "enabled = 1",
+        null,
+        null,
+        null,
+        null,
+      )
+      .use { cursor ->
+        while (cursor.moveToNext()) {
+          rows += ScopeRow(cursor.getString(0), cursor.getString(1), cursor.getInt(2))
         }
+      }
     return rows
   }
 
@@ -163,35 +586,37 @@ object ModuleDatabase {
    * needs a rebuild, and the app stayed unhooked until something unrelated rebuilt the cache.
    */
   fun isEnabledScopeTarget(appPackage: String): Boolean =
-      dbHelper.readableDatabase
-          .query(
-              "scope INNER JOIN modules ON scope.mid = modules.mid",
-              arrayOf("1"),
-              "app_pkg_name = ? AND enabled = 1",
-              arrayOf(appPackage),
-              null,
-              null,
-              null,
-              "1")
-          .use { it.moveToFirst() }
+    dbHelper.readableDatabase
+      .query(
+        "scope INNER JOIN modules ON scope.mid = modules.mid",
+        arrayOf("1"),
+        "app_pkg_name = ? AND enabled = 1",
+        arrayOf(appPackage),
+        null,
+        null,
+        null,
+        "1",
+      )
+      .use { it.moveToFirst() }
 
   /** Enabled modules scoped to the system framework, with the path last resolved for each. */
   fun systemServerModuleRows(): List<EnabledModuleRow> {
     val rows = mutableListOf<EnabledModuleRow>()
     dbHelper.readableDatabase
-        .query(
-            "scope INNER JOIN modules ON scope.mid = modules.mid",
-            arrayOf("module_pkg_name", "apk_path"),
-            "app_pkg_name=? AND enabled=1",
-            arrayOf("system"),
-            null,
-            null,
-            null)
-        .use { cursor ->
-          while (cursor.moveToNext()) {
-            rows += EnabledModuleRow(cursor.getString(0), cursor.getString(1))
-          }
+      .query(
+        "scope INNER JOIN modules ON scope.mid = modules.mid",
+        arrayOf("module_pkg_name", "apk_path"),
+        "app_pkg_name=? AND enabled=1",
+        arrayOf("system"),
+        null,
+        null,
+        null,
+      )
+      .use { cursor ->
+        while (cursor.moveToNext()) {
+          rows += EnabledModuleRow(cursor.getString(0), cursor.getString(1))
         }
+      }
     return rows
   }
 
@@ -208,40 +633,71 @@ object ModuleDatabase {
    * The cache is still what the injection path reads, which is what it is for — it carries the
    * resolved apk paths and scopes that this query deliberately does not.
    */
+  fun removeUserData(userId: Int) {
+    val db = dbHelper.writableDatabase
+    db.beginTransaction()
+    try {
+      for (table in listOf("module_data_files", "module_data_epochs")) {
+        db.delete(table, "user_identity LIKE ?", arrayOf("$userId-%"))
+      }
+      for (table in listOf("scope", "auto_include", "configs")) {
+        db.delete(table, "user_id=?", arrayOf(userId.toString()))
+      }
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
+  }
+
   fun enabledModules(): Array<String> {
     val names = mutableListOf<String>()
     dbHelper.readableDatabase
-        .query("modules", arrayOf("module_pkg_name"), "enabled = 1", null, null, null, null)
-        .use { cursor ->
-          while (cursor.moveToNext()) names += cursor.getString(0)
-        }
+      .query("modules", arrayOf("module_pkg_name"), "enabled = 1", null, null, null, null)
+      .use { cursor ->
+        while (cursor.moveToNext()) names += cursor.getString(0)
+      }
     return names.toTypedArray()
   }
 
   fun enableModule(packageName: String): Boolean {
     if (packageName == "lspd") return false
+    val record = moduleRecord(packageName)
+    if (record?.source != 1) {
+      val paths =
+        org.commposed.daemon.system.packageManager
+          ?.getInstalledPackagesFromAllUsers(0, false)
+          .orEmpty()
+          .filter { it.packageName == packageName }
+          .mapNotNull { it.applicationInfo?.sourceDir }
+      if (paths.none(FileSystem::supportsModernModule)) return false
+    }
     val db = dbHelper.writableDatabase
     var changed = false
 
     // First, check if it exists. If not, we need to "discover" it.
     val exists =
-        db.compileStatement("SELECT COUNT(*) FROM modules WHERE module_pkg_name = ?")
-            .apply { bindString(1, packageName) }
-            .simpleQueryForLong() > 0
+      db
+        .compileStatement("SELECT COUNT(*) FROM modules WHERE module_pkg_name = ?")
+        .apply { bindString(1, packageName) }
+        .simpleQueryForLong() > 0
     if (!exists) {
       val values =
-          ContentValues().apply {
-            put("module_pkg_name", packageName)
-            put("apk_path", "") // defer to cache updating
-            put("enabled", 1)
-          }
+        ContentValues().apply {
+          put("module_pkg_name", packageName)
+          put("apk_path", "") // defer to cache updating
+          put("enabled", 1)
+        }
       // `insert` answers -1 rather than throwing: it catches the SQLException itself and logs one
       // line. Taking that for granted reported a write that never landed as a success, and the
       // caller acted on it — the manager left its switch on, and the shade's "not activated yet"
       // notice was cancelled for a module the database had no row for.
       changed = db.insert("modules", null, values) != -1L
     } else {
-      val values = ContentValues().apply { put("enabled", 1) }
+      val values =
+        ContentValues().apply {
+          put("enabled", 1)
+          put("unsupported_legacy", 0)
+        }
       changed = db.update("modules", values, "module_pkg_name = ?", arrayOf(packageName)) > 0
     }
 
@@ -276,8 +732,12 @@ object ModuleDatabase {
     if (packageName == "lspd") return false
     val values = ContentValues().apply { put("enabled", 0) }
     val changed =
-        dbHelper.writableDatabase.update(
-            "modules", values, "module_pkg_name = ?", arrayOf(packageName)) > 0
+      dbHelper.writableDatabase.update(
+        "modules",
+        values,
+        "module_pkg_name = ?",
+        arrayOf(packageName),
+      ) > 0
     if (changed) ConfigCache.requestCacheUpdate()
     return changed
   }
@@ -292,14 +752,15 @@ object ModuleDatabase {
         return false
       }
     }
-    enableModule(packageName)
+    if (!enableModule(packageName)) return false
     val db = dbHelper.writableDatabase
     db.beginTransaction()
     try {
       val mid =
-          db.compileStatement("SELECT mid FROM modules WHERE module_pkg_name = ?")
-              .apply { bindString(1, packageName) }
-              .simpleQueryForLong()
+        db
+          .compileStatement("SELECT mid FROM modules WHERE module_pkg_name = ?")
+          .apply { bindString(1, packageName) }
+          .simpleQueryForLong()
       db.delete("scope", "mid = ?", arrayOf(mid.toString()))
 
       val values = ContentValues().apply { put("mid", mid) }
@@ -344,22 +805,24 @@ object ModuleDatabase {
   fun pruneScopeToClaimed(packageName: String, claimed: Set<String>): Int {
     val db = dbHelper.writableDatabase
     return runCatching {
-          val mid =
-              db.compileStatement("SELECT mid FROM modules WHERE module_pkg_name = ?")
-                  .apply { bindString(1, packageName) }
-                  .simpleQueryForLong()
-          val placeholders = claimed.joinToString(",") { "?" }
-          if (claimed.isEmpty()) {
-            db.delete("scope", "mid = ?", arrayOf(mid.toString()))
-          } else {
-            db.delete(
-                "scope",
-                "mid = ? AND app_pkg_name NOT IN ($placeholders)",
-                arrayOf(mid.toString()) + claimed.toTypedArray())
-          }
+        val mid =
+          db
+            .compileStatement("SELECT mid FROM modules WHERE module_pkg_name = ?")
+            .apply { bindString(1, packageName) }
+            .simpleQueryForLong()
+        val placeholders = claimed.joinToString(",") { "?" }
+        if (claimed.isEmpty()) {
+          db.delete("scope", "mid = ?", arrayOf(mid.toString()))
+        } else {
+          db.delete(
+            "scope",
+            "mid = ? AND app_pkg_name NOT IN ($placeholders)",
+            arrayOf(mid.toString()) + claimed.toTypedArray(),
+          )
         }
-        .onFailure { Log.e(TAG, "Failed to prune the scope of $packageName", it) }
-        .getOrDefault(0)
+      }
+      .onFailure { Log.e(TAG, "Failed to prune the scope of $packageName", it) }
+      .getOrDefault(0)
   }
 
   fun removeModuleScope(packageName: String, scopePackageName: String, userId: Int): Boolean {
@@ -372,38 +835,42 @@ object ModuleDatabase {
     val storedUserId = if (scopePackageName == "system") 0 else userId
     val db = dbHelper.writableDatabase
     val mid =
-        db.compileStatement("SELECT mid FROM modules WHERE module_pkg_name = ?")
-            .apply { bindString(1, packageName) }
-            .simpleQueryForLong()
+      db
+        .compileStatement("SELECT mid FROM modules WHERE module_pkg_name = ?")
+        .apply { bindString(1, packageName) }
+        .simpleQueryForLong()
     db.delete(
-        "scope",
-        "mid = ? AND app_pkg_name = ? AND user_id = ?",
-        arrayOf(mid.toString(), scopePackageName, storedUserId.toString()))
+      "scope",
+      "mid = ? AND app_pkg_name = ? AND user_id = ?",
+      arrayOf(mid.toString(), scopePackageName, storedUserId.toString()),
+    )
     ConfigCache.requestCacheUpdate()
     return true
   }
 
   fun updateModuleApkPath(packageName: String, apkPath: String?, force: Boolean): Boolean {
-    if (apkPath == null || packageName == "lspd") return false
+    if (apkPath == null || packageName == "lspd" || moduleRecord(packageName)?.source == 1)
+      return false
     val values =
-        ContentValues().apply {
-          put("module_pkg_name", packageName)
-          put("apk_path", apkPath)
-        }
+      ContentValues().apply {
+        put("module_pkg_name", packageName)
+        put("apk_path", apkPath)
+      }
     val db = dbHelper.writableDatabase
     var count =
-        db.insertWithOnConflict("modules", null, values, SQLiteDatabase.CONFLICT_IGNORE).toInt()
+      db.insertWithOnConflict("modules", null, values, SQLiteDatabase.CONFLICT_IGNORE).toInt()
 
     if (count < 0) {
       val cached = ConfigCache.state.modules[packageName]
       if (force || cached == null || cached.apkPath != apkPath) {
         count =
-            db.updateWithOnConflict(
-                "modules",
-                values,
-                "module_pkg_name=?",
-                arrayOf(packageName),
-                SQLiteDatabase.CONFLICT_IGNORE)
+          db.updateWithOnConflict(
+            "modules",
+            values,
+            "module_pkg_name=? AND source_type=0",
+            arrayOf(packageName),
+            SQLiteDatabase.CONFLICT_IGNORE,
+          )
       } else count = 0
     }
     if (!force && count > 0) ConfigCache.requestCacheUpdate()
@@ -413,8 +880,11 @@ object ModuleDatabase {
   fun removeModule(packageName: String): Boolean {
     if (packageName == "lspd") return false
     val res =
-        dbHelper.writableDatabase.delete(
-            "modules", "module_pkg_name = ?", arrayOf(packageName)) > 0
+      dbHelper.writableDatabase.delete(
+        "modules",
+        "module_pkg_name = ? AND source_type=0",
+        arrayOf(packageName),
+      ) > 0
     if (res) ConfigCache.requestCacheUpdate()
     return res
   }
@@ -434,17 +904,27 @@ object ModuleDatabase {
 
     if (enabled) {
       val values =
-          ContentValues().apply {
-            put("mid", mid)
-            put("user_id", userId)
-          }
-      if (db.insertWithOnConflict(
-          "auto_include", null, values, SQLiteDatabase.CONFLICT_REPLACE) == -1L) {
+        ContentValues().apply {
+          put("mid", mid)
+          put("user_id", userId)
+        }
+      if (
+        db.insertWithOnConflict(
+          "auto_include",
+          null,
+          values,
+          SQLiteDatabase.CONFLICT_REPLACE,
+        ) == -1L
+      ) {
         Log.e(TAG, "Failed to store include-new-apps for $packageName in user $userId")
         return false
       }
     } else {
-      db.delete("auto_include", "mid = ? AND user_id = ?", arrayOf(mid.toString(), userId.toString()))
+      db.delete(
+        "auto_include",
+        "mid = ? AND user_id = ?",
+        arrayOf(mid.toString(), userId.toString()),
+      )
     }
 
     // As the column this replaces did. The switch changes no scope by itself, so dropping this
@@ -457,12 +937,11 @@ object ModuleDatabase {
    * The `mid` of a module row, or null. `simpleQueryForLong` throws on no row, so a caller that
    * must tell an unknown package from a known one cannot use it bare.
    */
-  private fun moduleIdOf(db: SQLiteDatabase, packageName: String): Long? =
-      runCatching {
-            db.compileStatement("SELECT mid FROM modules WHERE module_pkg_name = ?").use {
-              it.bindString(1, packageName)
-              it.simpleQueryForLong()
-            }
-          }
-          .getOrNull()
+  private fun moduleIdOf(db: SQLiteDatabase, packageName: String): Long? = runCatching {
+    db.compileStatement("SELECT mid FROM modules WHERE module_pkg_name = ?").use {
+      it.bindString(1, packageName)
+      it.simpleQueryForLong()
+    }
+  }
+    .getOrNull()
 }

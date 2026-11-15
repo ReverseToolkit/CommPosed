@@ -13,7 +13,6 @@ import android.os.Process
 import android.os.ServiceManager
 import android.os.SystemProperties
 import android.system.Os
-import org.commposed.util.Log
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +29,7 @@ import org.commposed.daemon.ipc.BRIDGE_TRANSACTION_CODE
 import org.commposed.daemon.ipc.ManagerService
 import org.commposed.daemon.ipc.SystemServerService
 import org.commposed.daemon.utils.applyNotificationWorkaround
+import org.commposed.util.Log
 
 private const val TAG = "CommPosedDaemon"
 private const val ACTION_SEND_BINDER = 1
@@ -60,8 +60,8 @@ object CommPosedDaemon {
    * only be ours. On a booted system the real service holds it, and a lookup returning that is
    * indistinguishable from a successful rendezvous, so a name of our own is used instead.
    *
-   * Computed from [startedAfterSystemServer] rather than stored beside it, so that the single
-   * place a restart changes its mind about the rendezvous is the place the name is read from.
+   * Computed from [startedAfterSystemServer] rather than stored beside it, so that the single place
+   * a restart changes its mind about the rendezvous is the place the name is read from.
    */
   val proxyServiceName: String
     get() = if (startedAfterSystemServer) "serial_commposed" else "serial"
@@ -73,9 +73,9 @@ object CommPosedDaemon {
    * [sendToBridge] returns nothing else refers to that proxy, and when ART collects it the kernel
    * registration goes with it, silently: the daemon then sleeps through the next system_server
    * restart, never re-claims the rendezvous, and the module that comes back finds nothing to meet.
-   * Holding the proxy here is what lets a daemon outlive the system_server it was started with.
-   * The link is dropped through this field too, so the reference that keeps the notification
-   * alive is the same one that releases it.
+   * Holding the proxy here is what lets a daemon outlive the system_server it was started with. The
+   * link is dropped through this field too, so the reference that keeps the notification alive is
+   * the same one that releases it.
    */
   @Volatile private var bridgeBinder: IBinder? = null
 
@@ -90,15 +90,17 @@ object CommPosedDaemon {
     startedAfterSystemServer = ServiceManager.checkService(bridgeServiceName) != null
 
     Log.i(
-        TAG,
-        "CommPosed daemon started: afterSystemServer=$startedAfterSystemServer, " +
-            "proxy=$proxyServiceName")
+      TAG,
+      "CommPosed daemon started: afterSystemServer=$startedAfterSystemServer, " +
+        "proxy=$proxyServiceName",
+    )
     // The hash is here rather than in the version the manager prints: Home should stay readable,
     // but every saved bug report should say exactly which commit produced the daemon that wrote it.
     Log.i(
-        TAG,
-        "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) " +
-            "commit ${BuildConfig.VERSION_HASH}")
+      TAG,
+      "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) " +
+        "commit ${BuildConfig.VERSION_HASH}",
+    )
 
     Thread.setDefaultUncaughtExceptionHandler { _, e ->
       Log.e(TAG, "Uncaught exception in Daemon", e)
@@ -108,6 +110,8 @@ object CommPosedDaemon {
     // Setup Main Looper
     Process.setThreadPriority(Process.THREAD_PRIORITY_FOREGROUND)
     @Suppress("DEPRECATION") Looper.prepareMainLooper()
+
+    org.commposed.daemon.data.ZipModuleInstaller.initialize()
 
     // Squat on the proxy service name immediately, which creates the early IPC channel of
     // FrameworkService for our Zygisk module during system_server specialization.
@@ -168,126 +172,125 @@ object CommPosedDaemon {
     Os.seteuid(0)
 
     runCatching {
-          var bridgeService: IBinder?
-          if (isRestart) Log.w(TAG, "system_server restarted...")
+      var bridgeService: IBinder?
+      if (isRestart) Log.w(TAG, "system_server restarted...")
 
-          while (true) {
-            bridgeService = ServiceManager.getService(bridgeServiceName)
-            if (bridgeService?.pingBinder() == true) break
-            Log.i(TAG, "`$bridgeServiceName` service not ready, waiting 1s...")
-            Thread.sleep(1000)
-          }
+      while (true) {
+        bridgeService = ServiceManager.getService(bridgeServiceName)
+        if (bridgeService?.pingBinder() == true) break
+        Log.i(TAG, "`$bridgeServiceName` service not ready, waiting 1s...")
+        Thread.sleep(1000)
+      }
 
-          // Setup death recipient to handle system_server crashes
-          val deathRecipient =
-              object : IBinder.DeathRecipient {
-                override fun binderDied() {
-                  Log.w(TAG, "System Server died! Clearing caches and re-injecting...")
-                  bridgeBinder?.unlinkToDeath(this, 0)
-                  bridgeBinder = null
-                  clearSystemCaches()
-                  SystemServerService.binderDied() // Cleanup old references
-                  // Nothing will look the invented name up again, so stop holding it.
-                  if (startedAfterSystemServer) SystemServerService.unregisterProxyService()
-                  // Whatever this daemon was started into, the replacement is forked by a zygote
-                  // that already carries our hooks, so it arrives the way one does at boot: it
-                  // looks us up under `serial`, which its predecessor has just freed by dying,
-                  // and it broadcasts a boot of its own that there is no need to replay.
-                  startedAfterSystemServer = false
-                  // And the question of whether a module reached system_server is about the one
-                  // ahead of us, not the one that died with ours inside it.
-                  SystemServerService.clearSystemServerRegistration()
-                  // Re-claim the service name immediately to ensure that when system_server
-                  // restarts, our proxy is already there for the Zygisk module to find.
-                  SystemServerService.registerProxyService(proxyServiceName)
-                  ManagerService.guard = null // Remove dead guard
-                  Handler(Looper.getMainLooper()).post { sendToBridge(binder, true) }
-                }
-              }
-          bridgeService.linkToDeath(deathRecipient, 0)
-          bridgeBinder = bridgeService // see [bridgeBinder]: the link is only as alive as this
-
-          // Try sending the Binder payload (up to 3 times)
-          var success = false
-          for (i in 0 until 3) {
-            val data = Parcel.obtain()
-            val reply = Parcel.obtain()
-            try {
-              data.writeInt(ACTION_SEND_BINDER)
-              data.writeStrongBinder(binder)
-              success = bridgeService.transact(BRIDGE_TRANSACTION_CODE, data, reply, 0) == true
-              // UNKNOWN_TRANSACTION has no exception header to read.
-              if (success) {
-                reply.readException()
-                break
-              }
-            } finally {
-              data.recycle()
-              reply.recycle()
-            }
-            Log.w(TAG, "No response from bridge, retrying...")
-            Thread.sleep(1000)
-          }
-
-          if (success) {
-            Log.i(TAG, "Successfully injected CommPosed IPC binder for applications.")
-            // Only the name we invented for a late injection: `serial` is a real service name,
-            // and system_server registering it is what takes our proxy out of servicemanager.
+      // Setup death recipient to handle system_server crashes
+      val deathRecipient =
+        object : IBinder.DeathRecipient {
+          override fun binderDied() {
+            Log.w(TAG, "System Server died! Clearing caches and re-injecting...")
+            bridgeBinder?.unlinkToDeath(this, 0)
+            bridgeBinder = null
+            clearSystemCaches()
+            SystemServerService.binderDied() // Cleanup old references
+            // Nothing will look the invented name up again, so stop holding it.
             if (startedAfterSystemServer) SystemServerService.unregisterProxyService()
-          } else {
-            // system_server is not restarted here. Restarting it has never been shown to
-            // recover an injection: the module's hooks go in during specialization, long
-            // before the bridge that would be restarted over, so a handshake failing this
-            // late is a bug in the injection or the bootstrap. A restart hides that bug
-            // until someone fixes it, which is the argument against keeping one.
-            //
-            // It is not free to keep around either. Every system_server start is a boot to
-            // PackageWatchdog, which escalates a mitigation count that lives on disk and
-            // never goes down, and far enough along that ladder the mitigation stops being
-            // a reboot: the device is sent to recovery to be asked whether to erase itself.
-            //
-            // The two cases are still worth telling apart for whoever reads the log afterwards.
-            // `systemServerRequested` is latched from inside `postServerSpecialize`, so a live
-            // `activity` with nothing behind it means no module arrived at all.
-            if (!SystemServerService.systemServerRequested) {
-              Log.e(TAG, "No CommPosed module reached system_server; leaving it running")
-            } else {
-              Log.e(TAG, "CommPosed reached system_server but its bridge never answered")
-            }
+            // Whatever this daemon was started into, the replacement is forked by a zygote
+            // that already carries our hooks, so it arrives the way one does at boot: it
+            // looks us up under `serial`, which its predecessor has just freed by dying,
+            // and it broadcasts a boot of its own that there is no need to replay.
+            startedAfterSystemServer = false
+            // And the question of whether a module reached system_server is about the one
+            // ahead of us, not the one that died with ours inside it.
+            SystemServerService.clearSystemServerRegistration()
+            // Re-claim the service name immediately to ensure that when system_server
+            // restarts, our proxy is already there for the Zygisk module to find.
+            SystemServerService.registerProxyService(proxyServiceName)
+            ManagerService.guard = null // Remove dead guard
+            Handler(Looper.getMainLooper()).post { sendToBridge(binder, true) }
           }
         }
-        .onFailure { Log.e(TAG, "Error during injecting DaemonService", it) }
+      bridgeService.linkToDeath(deathRecipient, 0)
+      bridgeBinder = bridgeService // see [bridgeBinder]: the link is only as alive as this
+
+      // Try sending the Binder payload (up to 3 times)
+      var success = false
+      for (i in 0 until 3) {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+          data.writeInt(ACTION_SEND_BINDER)
+          data.writeStrongBinder(binder)
+          success = bridgeService.transact(BRIDGE_TRANSACTION_CODE, data, reply, 0) == true
+          // UNKNOWN_TRANSACTION has no exception header to read.
+          if (success) {
+            reply.readException()
+            break
+          }
+        } finally {
+          data.recycle()
+          reply.recycle()
+        }
+        Log.w(TAG, "No response from bridge, retrying...")
+        Thread.sleep(1000)
+      }
+
+      if (success) {
+        Log.i(TAG, "Successfully injected CommPosed IPC binder for applications.")
+        // Only the name we invented for a late injection: `serial` is a real service name,
+        // and system_server registering it is what takes our proxy out of servicemanager.
+        if (startedAfterSystemServer) SystemServerService.unregisterProxyService()
+      } else {
+        // system_server is not restarted here. Restarting it has never been shown to
+        // recover an injection: the module's hooks go in during specialization, long
+        // before the bridge that would be restarted over, so a handshake failing this
+        // late is a bug in the injection or the bootstrap. A restart hides that bug
+        // until someone fixes it, which is the argument against keeping one.
+        //
+        // It is not free to keep around either. Every system_server start is a boot to
+        // PackageWatchdog, which escalates a mitigation count that lives on disk and
+        // never goes down, and far enough along that ladder the mitigation stops being
+        // a reboot: the device is sent to recovery to be asked whether to erase itself.
+        //
+        // The two cases are still worth telling apart for whoever reads the log afterwards.
+        // `systemServerRequested` is latched from inside `postServerSpecialize`, so a live
+        // `activity` with nothing behind it means no module arrived at all.
+        if (!SystemServerService.systemServerRequested) {
+          Log.e(TAG, "No CommPosed module reached system_server; leaving it running")
+        } else {
+          Log.e(TAG, "CommPosed reached system_server but its bridge never answered")
+        }
+      }
+    }
+      .onFailure { Log.e(TAG, "Error during injecting DaemonService", it) }
     Os.seteuid(1000)
   }
 
   private fun clearSystemCaches() {
     Log.i(TAG, "Clearing ServiceManager and ActivityManager caches...")
     runCatching {
-          // Clear ServiceManager.sServiceManager
-          var field = ServiceManager::class.java.getDeclaredField("sServiceManager")
-          field.isAccessible = true
-          field.set(null, null)
+      // Clear ServiceManager.sServiceManager
+      var field = ServiceManager::class.java.getDeclaredField("sServiceManager")
+      field.isAccessible = true
+      field.set(null, null)
 
-          // Clear ServiceManager.sCache
-          field = ServiceManager::class.java.getDeclaredField("sCache")
-          field.isAccessible = true
-          val sCache = field.get(null)
-          if (sCache is MutableMap<*, *>) {
-            sCache.clear()
-          }
+      // Clear ServiceManager.sCache
+      field = ServiceManager::class.java.getDeclaredField("sCache")
+      field.isAccessible = true
+      val sCache = field.get(null)
+      if (sCache is MutableMap<*, *>) {
+        sCache.clear()
+      }
 
-          // Clear ActivityManager.IActivityManagerSingleton
-          field = ActivityManager::class.java.getDeclaredField("IActivityManagerSingleton")
-          field.isAccessible = true
-          val singleton = field.get(null)
-          if (singleton != null) {
-            val mInstanceField =
-                Class.forName("android.util.Singleton").getDeclaredField("mInstance")
-            mInstanceField.isAccessible = true
-            synchronized(singleton) { mInstanceField.set(singleton, null) }
-          }
-        }
-        .onFailure { Log.w(TAG, "Failed to clear system caches via reflection", it) }
+      // Clear ActivityManager.IActivityManagerSingleton
+      field = ActivityManager::class.java.getDeclaredField("IActivityManagerSingleton")
+      field.isAccessible = true
+      val singleton = field.get(null)
+      if (singleton != null) {
+        val mInstanceField = Class.forName("android.util.Singleton").getDeclaredField("mInstance")
+        mInstanceField.isAccessible = true
+        synchronized(singleton) { mInstanceField.set(singleton, null) }
+      }
+    }
+      .onFailure { Log.w(TAG, "Failed to clear system caches via reflection", it) }
   }
 
   /**
@@ -297,8 +300,8 @@ object CommPosedDaemon {
    * framework — on a 64/32 device the primary init service is still called `zygote` (it runs
    * app_process64) and `zygote_secondary` is the 32-bit one.
    *
-   * Everything on screen dies with it. The caller is expected to have said so first, which is
-   * also what tells this apart from a boot loop — see [forgetDeliberateBoot].
+   * Everything on screen dies with it. The caller is expected to have said so first, which is also
+   * what tells this apart from a boot loop — see [forgetDeliberateBoot].
    */
   fun softReboot() {
     Log.w(TAG, "Soft reboot: restarting the primary zygote")
@@ -313,12 +316,12 @@ object CommPosedDaemon {
    * one a crash loop produced, and each time enough of them land close together it raises a
    * mitigation count that is kept on disk and never lowered. Far enough along that ladder the
    * mitigation stops being a reboot: the device goes to recovery to be asked whether to erase
-   * itself. A soft reboot does not clear the window count either, because init and its
-   * properties live through one, so deliberate restarts pile up exactly as failures would.
+   * itself. A soft reboot does not clear the window count either, because init and its properties
+   * live through one, so deliberate restarts pile up exactly as failures would.
    *
-   * Zeroing the window count immediately before restarting cancels the single tick we are about
-   * to add and nothing else. A real loop around us starts counting again from here and still
-   * trips, which is the point: we only vouch for the boot we asked for ourselves.
+   * Zeroing the window count immediately before restarting cancels the single tick we are about to
+   * add and nothing else. A real loop around us starts counting again from here and still trips,
+   * which is the point: we only vouch for the boot we asked for ourselves.
    */
   private fun forgetDeliberateBoot() {
     // Two names for one counter: RescueParty read `sys.rescue_boot_count` directly until the
@@ -327,7 +330,7 @@ object CommPosedDaemon {
     // writing the name a platform does not use costs nothing.
     for (property in arrayOf("crashrecovery.rescue_boot_count", "sys.rescue_boot_count")) {
       runCatching { SystemProperties.set(property, "0") }
-          .onFailure { Log.w(TAG, "Could not clear `$property` before restarting", it) }
+        .onFailure { Log.w(TAG, "Could not clear `$property` before restarting", it) }
     }
   }
 }

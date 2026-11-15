@@ -14,30 +14,41 @@ import org.junit.rules.TemporaryFolder
 class ZipModuleArchiveTest {
   @get:Rule val temporary = TemporaryFolder()
 
-  private val properties = """
-      formatVersion=1
-      id=com.example.module
-      name=Example
-      version=1.0
-      versionCode=1
-      minApiVersion=101
-      targetApiVersion=102
-      """.trimIndent()
+  private val properties =
+    """
+    formatVersion=1
+    id=com.example.module
+    name=Example
+    version=1.0
+    versionCode=1
+    minApiVersion=101
+    targetApiVersion=102
+    """
+      .trimIndent()
 
-  private fun dex(): ByteArray = ByteArray(112).also {
-    "dex\n035\u0000".toByteArray().copyInto(it)
-    ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).apply {
-      putInt(32, it.size)
-      putInt(40, 0x12345678)
-      putInt(100, 112)
+  private fun dex(): ByteArray =
+    ByteArray(112).also {
+      "dex\n035\u0000".toByteArray().copyInto(it)
+      ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).apply {
+        putInt(32, it.size)
+        putInt(40, 0x12345678)
+        putInt(100, 112)
+      }
     }
-  }
-  private fun archive(props: String = properties, extra: Map<String, ByteArray> = emptyMap()): File {
+
+  private fun archive(
+    props: String = properties,
+    extra: Map<String, ByteArray> = emptyMap(),
+  ): File {
     val file = temporary.newFile()
     ZipOutputStream(file.outputStream()).use { output ->
-      val entries = mapOf("module.prop" to props.toByteArray(), "classes.dex" to dex(),
+      val entries =
+        mapOf(
+          "module.prop" to props.toByteArray(),
+          "classes.dex" to dex(),
           "META-INF/xposed/java_init.list" to "com.example.Entry\n".toByteArray(),
-          "assets/中文 rules.json" to "{\"ok\":true}".toByteArray()) + extra
+          "assets/中文 rules.json" to "{\"ok\":true}".toByteArray(),
+        ) + extra
       for ((name, data) in entries) {
         output.putNextEntry(ZipEntry(name))
         output.write(data)
@@ -46,11 +57,15 @@ class ZipModuleArchiveTest {
     }
     return file
   }
+
   private fun validate(file: File) = ZipModuleArchive.validate(file, temporary.newFolder().toPath())
+
   private fun rejects(file: File) {
     assertThrows(IOException::class.java) { validate(file) }
   }
-  @Test fun validArchiveExtractsResourcesAndIdentity() {
+
+  @Test
+  fun validArchiveExtractsResourcesAndIdentity() {
     val file = archive()
     val manifest = validate(file)
     assertEquals("com.example.module", manifest.id)
@@ -58,28 +73,49 @@ class ZipModuleArchiveTest {
     assertEquals(listOf("assets/中文 rules.json"), manifest.resources.map { it.path })
     assertFalse(manifest.hasNativeLibraries)
   }
-  @Test fun rejectsDuplicatePropertiesAfterEscapeDecoding() {
+
+  @Test
+  fun rejectsDuplicatePropertiesAfterEscapeDecoding() {
     rejects(archive(properties + "\n\\u0069d=com.other.module"))
   }
-  @Test fun rejectsLegacyAndSecondMetadata() {
-    for (path in listOf("assets/xposed_init", "assets/native_init", "META-INF/xposed/module.prop")) {
+
+  @Test
+  fun rejectsLegacyAndSecondMetadata() {
+    for (path in
+      listOf("assets/xposed_init", "assets/native_init", "META-INF/xposed/module.prop")) {
       rejects(archive(extra = mapOf(path to byteArrayOf(1))))
     }
   }
-  @Test fun rejectsTraversalAndDirectoryConflicts() {
-    for (path in listOf("../escape", "/absolute", "assets/../escape", "a//b", "a\\b", "assets/中文 rules.json/child")) {
+
+  @Test
+  fun rejectsTraversalAndDirectoryConflicts() {
+    for (path in
+      listOf(
+        "../escape",
+        "/absolute",
+        "assets/../escape",
+        "a//b",
+        "a\\b",
+        "assets/中文 rules.json/child",
+      )) {
       rejects(archive(extra = mapOf(path to byteArrayOf(1))))
     }
   }
-  @Test fun rejectsDexGapsAndEmptyStaticScope() {
+
+  @Test
+  fun rejectsDexGapsAndEmptyStaticScope() {
     rejects(archive(extra = mapOf("classes3.dex" to dex())))
     rejects(archive(properties + "\nstaticScope=true"))
   }
-  @Test fun rejectsUnsupportedApiAndOverflow() {
+
+  @Test
+  fun rejectsUnsupportedApiAndOverflow() {
     rejects(archive(properties.replace("minApiVersion=101", "minApiVersion=100")))
     rejects(archive(properties.replace("versionCode=1", "versionCode=9223372036854775808")))
   }
-  @Test fun rejectsSymlinkAttribute() {
+
+  @Test
+  fun rejectsSymlinkAttribute() {
     val file = archive()
     val bytes = file.readBytes()
     val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -88,7 +124,9 @@ class ZipModuleArchiveTest {
     file.writeBytes(bytes)
     rejects(file)
   }
-  @Test fun rejectsCrcCorruption() {
+
+  @Test
+  fun rejectsCrcCorruption() {
     val file = archive()
     val bytes = file.readBytes()
     val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -97,7 +135,65 @@ class ZipModuleArchiveTest {
     file.writeBytes(bytes)
     rejects(file)
   }
-  @Test fun validatesPathsWithoutNormalizingUnicodeOrPercent() {
+
+  @Test
+  fun rejectsMalformedMetadataEncoding() {
+    rejects(
+      archive(
+        extra =
+          mapOf("module.prop" to (properties.toByteArray() + byteArrayOf(0xc3.toByte(), 0x28)))
+      )
+    )
+    rejects(
+      archive(extra = mapOf("META-INF/xposed/java_init.list" to byteArrayOf(0xc3.toByte(), 0x28)))
+    )
+  }
+
+  @Test
+  fun recordsEveryDexAndNativeEntry() {
+    val manifest =
+      validate(
+        archive(
+          extra =
+            mapOf(
+              "classes2.dex" to dex(),
+              "lib/arm64-v8a/libexample.so" to byteArrayOf(1),
+              "META-INF/xposed/native_init.list" to "libexample.so".toByteArray(),
+            )
+        )
+      )
+    assertEquals(2, manifest.dexCount)
+    assertTrue(manifest.hasNativeLibraries)
+    assertEquals(listOf("libexample.so"), manifest.nativeEntries)
+    rejects(
+      archive(extra = mapOf("META-INF/xposed/native_init.list" to "libmissing.so".toByteArray()))
+    )
+  }
+
+  @Test
+  fun rejectsBundledFrameworkApiDefinition() {
+    val descriptor = "Lorg/commposed/api/ModuleResources;".toByteArray()
+    val bytes = ByteArray(112 + 4 + 4 + 32 + 1 + descriptor.size + 1)
+    dex().copyInto(bytes)
+    ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).apply {
+      putInt(32, bytes.size)
+      putInt(56, 1)
+      putInt(60, 112)
+      putInt(64, 1)
+      putInt(68, 116)
+      putInt(96, 1)
+      putInt(100, 120)
+      putInt(112, 152)
+      putInt(116, 0)
+      putInt(120, 0)
+    }
+    bytes[152] = descriptor.size.toByte()
+    descriptor.copyInto(bytes, 153)
+    rejects(archive(extra = mapOf("classes.dex" to bytes)))
+  }
+
+  @Test
+  fun validatesPathsWithoutNormalizingUnicodeOrPercent() {
     assertTrue(ZipModuleArchive.validPath("assets/中文 %2e.png"))
     assertFalse(ZipModuleArchive.validPath("assets/./x"))
     assertFalse(ZipModuleArchive.validPath("assets/\u0000x"))

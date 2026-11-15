@@ -6,6 +6,9 @@ import org.commposed.ipc.DeviceUser;
 import org.commposed.ipc.IFrameworkInstallReceiver;
 import org.commposed.ipc.ModuleLoadFailure;
 import org.commposed.ipc.ScopeEntry;
+import org.commposed.ipc.ZipModuleInfo;
+import org.commposed.ipc.ZipModuleInstallTask;
+import org.commposed.ipc.IModuleResourceService;
 
 /**
  * What the manager app asks the daemon for, once the framework has pushed it a binder.
@@ -61,6 +64,17 @@ import org.commposed.ipc.ScopeEntry;
  * holds still answers true.</p>
  */
 interface IManagerService {
+    const int ZIP_STAGING = 0;
+    const int ZIP_VALIDATING = 1;
+    const int ZIP_PREPARED = 2;
+    const int ZIP_COMMITTING = 3;
+    const int ZIP_COMMITTED = 4;
+    const int ZIP_CANCELLED = 5;
+    const int ZIP_FAILED = 6;
+    const int ZIP_NORMAL = 0;
+    const int ZIP_REPLACE_SAME_VERSION = 1;
+    const int ZIP_ROLLBACK = 2;
+
 
     // ---- what this file is ---------------------------------------------------------------------
 
@@ -799,4 +813,14 @@ interface IManagerService {
 
     /** APatch. */
     const int ROOT_APATCH = 5;
+
+    @nullable String stageZipModule(String requestId, in ParcelFileDescriptor archiveFd, @nullable String expectedModuleId);
+    @nullable ZipModuleInstallTask getZipModuleInstallTask(String taskId);
+    boolean commitZipModule(String taskId, int action);
+    boolean cancelZipModuleInstall(String taskId);
+    ParcelableListSlice getZipModules();
+    @nullable IModuleResourceService getZipModuleResources(String moduleId, String revision);
+    boolean uninstallZipModule(String moduleId);
+    long getZipModuleDataUsage(String moduleId, int userId);
+    boolean clearZipModuleData(String moduleId, int userId, @nullable String hostId);
 }

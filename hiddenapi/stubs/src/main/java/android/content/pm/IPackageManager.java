@@ -12,6 +12,8 @@ import java.util.List;
 
 public interface IPackageManager extends IInterface {
 
+    String[] getPackagesForUid(int uid) throws RemoteException;
+
     boolean isPackageAvailable(String packageName, int userId) throws RemoteException;
 
     boolean getApplicationHiddenSettingAsUser(String packageName, int userId) throws RemoteException;

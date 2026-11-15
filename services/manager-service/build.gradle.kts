@@ -8,4 +8,7 @@ android {
     namespace = "org.commposed.managerservice"
 }
 
-dependencies { api(libs.rikkax.parcelablelist) }
+dependencies {
+    api(libs.rikkax.parcelablelist)
+    api(projects.services.daemonService)
+}

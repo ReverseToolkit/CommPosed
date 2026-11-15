@@ -13,23 +13,16 @@ import android.content.pm.VersionedPackage
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.SELinux
 import android.os.SystemProperties
-import org.commposed.util.Log
 import android.view.IWindowManager
 import hidden.HiddenApiBridge
 import io.github.libxposed.service.IXposedService
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import org.commposed.ipc.DeviceUser
-import org.commposed.ipc.IFrameworkInstallReceiver
-import org.commposed.ipc.IManagerService
-import org.commposed.ipc.ModuleLoadFailure
-import org.commposed.ipc.ScopeEntry
 import org.commposed.daemon.BuildConfig
 import org.commposed.daemon.CommPosedDaemon
 import org.commposed.daemon.data.ConfigCache
@@ -44,6 +37,12 @@ import org.commposed.daemon.utils.PackageOptimizer
 import org.commposed.daemon.utils.RootImplementation
 import org.commposed.daemon.utils.applyXspaceWorkaround
 import org.commposed.daemon.utils.getRealUsers
+import org.commposed.ipc.DeviceUser
+import org.commposed.ipc.IFrameworkInstallReceiver
+import org.commposed.ipc.IManagerService
+import org.commposed.ipc.ModuleLoadFailure
+import org.commposed.ipc.ScopeEntry
+import org.commposed.util.Log
 import rikka.parcelablelist.ParcelableListSlice
 
 private const val TAG = "CommPosedManagerService"
@@ -67,7 +66,6 @@ object ManagerService : IManagerService.Stub() {
    */
   private const val INSTALL_SUCCEEDED = 1
 
-
   private var managerPid = -1
   private var pendingManager = false
 
@@ -77,31 +75,31 @@ object ManagerService : IManagerService.Stub() {
     internal set
 
   class ManagerGuard(private val binder: IBinder, val pid: Int, val uid: Int) :
-      IBinder.DeathRecipient {
+    IBinder.DeathRecipient {
     // system_server dispatches the 3-argument callback up to Android 16 and the
     // 4-argument one from Android 17 on.
     private val connection =
-        object : android.app.IServiceConnection.Stub() {
-          override fun connected(name: ComponentName?, service: IBinder?, dead: Boolean) {}
+      object : android.app.IServiceConnection.Stub() {
+        override fun connected(name: ComponentName?, service: IBinder?, dead: Boolean) {}
 
-          override fun connected(
-              name: ComponentName?,
-              service: IBinder?,
-              session: android.app.IBinderSession?,
-              dead: Boolean
-          ) {}
-        }
+        override fun connected(
+          name: ComponentName?,
+          service: IBinder?,
+          session: android.app.IBinderSession?,
+          dead: Boolean,
+        ) {}
+      }
 
     init {
       ManagerService.guard = this
       runCatching {
-            binder.linkToDeath(this, 0)
-            applyXspaceWorkaround(connection)
-          }
-          .onFailure {
-            Log.e(TAG, "ManagerGuard initialization failed", it)
-            ManagerService.guard = null
-          }
+        binder.linkToDeath(this, 0)
+        applyXspaceWorkaround(connection)
+      }
+        .onFailure {
+          Log.e(TAG, "ManagerGuard initialization failed", it)
+          ManagerService.guard = null
+        }
     }
 
     override fun binderDied() {
@@ -141,42 +139,45 @@ object ManagerService : IManagerService.Stub() {
   private fun getManagerIntent(): Intent? {
     if (managerIntent != null) return managerIntent
     runCatching {
-          var intent =
-              Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_INFO)
-                setPackage(BuildConfig.MANAGER_INJECTED_PKG_NAME)
-              }
-          var ris = packageManager?.queryIntentActivitiesCompat(intent, intent.type, 0, 0)
-
-          if (ris.isNullOrEmpty()) {
-            intent.removeCategory(Intent.CATEGORY_INFO)
-            intent.addCategory(Intent.CATEGORY_LAUNCHER)
-            ris = packageManager?.queryIntentActivitiesCompat(intent, intent.type, 0, 0)
-          }
-
-          if (ris.isNullOrEmpty()) {
-            val pkgInfo =
-                packageManager?.getPackageInfoCompat(
-                    BuildConfig.MANAGER_INJECTED_PKG_NAME, PackageManager.GET_ACTIVITIES, 0)
-            val activity = pkgInfo?.activities?.firstOrNull { it.processName == it.packageName }
-            if (activity != null) {
-              intent =
-                  Intent(Intent.ACTION_MAIN).apply {
-                    component = ComponentName(activity.packageName, activity.name)
-                  }
-            } else return null
-          } else {
-            val activity = ris.first().activityInfo
-            intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            intent.component = ComponentName(activity.packageName, activity.name)
-          }
-
-          intent.categories?.clear()
-          intent.addCategory("${BuildConfig.DEFAULT_MANAGER_PACKAGE_NAME}.LAUNCH_MANAGER")
-          intent.setPackage(BuildConfig.MANAGER_INJECTED_PKG_NAME)
-          managerIntent = Intent(intent)
+      var intent =
+        Intent(Intent.ACTION_MAIN).apply {
+          addCategory(Intent.CATEGORY_INFO)
+          setPackage(BuildConfig.MANAGER_INJECTED_PKG_NAME)
         }
-        .onFailure { Log.e(TAG, "Failed to build manager intent", it) }
+      var ris = packageManager?.queryIntentActivitiesCompat(intent, intent.type, 0, 0)
+
+      if (ris.isNullOrEmpty()) {
+        intent.removeCategory(Intent.CATEGORY_INFO)
+        intent.addCategory(Intent.CATEGORY_LAUNCHER)
+        ris = packageManager?.queryIntentActivitiesCompat(intent, intent.type, 0, 0)
+      }
+
+      if (ris.isNullOrEmpty()) {
+        val pkgInfo =
+          packageManager?.getPackageInfoCompat(
+            BuildConfig.MANAGER_INJECTED_PKG_NAME,
+            PackageManager.GET_ACTIVITIES,
+            0,
+          )
+        val activity = pkgInfo?.activities?.firstOrNull { it.processName == it.packageName }
+        if (activity != null) {
+          intent =
+            Intent(Intent.ACTION_MAIN).apply {
+              component = ComponentName(activity.packageName, activity.name)
+            }
+        } else return null
+      } else {
+        val activity = ris.first().activityInfo
+        intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        intent.component = ComponentName(activity.packageName, activity.name)
+      }
+
+      intent.categories?.clear()
+      intent.addCategory("${BuildConfig.DEFAULT_MANAGER_PACKAGE_NAME}.LAUNCH_MANAGER")
+      intent.setPackage(BuildConfig.MANAGER_INJECTED_PKG_NAME)
+      managerIntent = Intent(intent)
+    }
+      .onFailure { Log.e(TAG, "Failed to build manager intent", it) }
     return managerIntent
   }
 
@@ -197,7 +198,7 @@ object ManagerService : IManagerService.Stub() {
 
     // Change ownership to the target UID (e.g., 2000)
     runCatching { android.system.Os.chown(file.absolutePath, targetUid, targetUid) }
-        .onFailure { Log.e(TAG, "Failed to chown ${file.path}", it) }
+      .onFailure { Log.e(TAG, "Failed to chown ${file.path}", it) }
 
     // Recurse into directories
     if (file.isDirectory) {
@@ -208,18 +209,18 @@ object ManagerService : IManagerService.Stub() {
   private fun ensureWebViewPermission() {
     val targetUid = BuildConfig.MANAGER_INJECTED_UID
     runCatching {
-          val pkgInfo =
-              packageManager?.getPackageInfoCompat(BuildConfig.MANAGER_INJECTED_PKG_NAME, 0, 0)
-                  ?: return@runCatching
+      val pkgInfo =
+        packageManager?.getPackageInfoCompat(BuildConfig.MANAGER_INJECTED_PKG_NAME, 0, 0)
+          ?: return@runCatching
 
-          val dataDir =
-              HiddenApiBridge.ApplicationInfo_credentialProtectedDataDir(pkgInfo.applicationInfo)
-          val cacheDir = File(dataDir, "cache")
+      val dataDir =
+        HiddenApiBridge.ApplicationInfo_credentialProtectedDataDir(pkgInfo.applicationInfo)
+      val cacheDir = File(dataDir, "cache")
 
-          if (!cacheDir.exists()) cacheDir.mkdirs()
-          fixWebViewPermissions(cacheDir, targetUid)
-        }
-        .onFailure { Log.w(TAG, "WebView permission fix failed", it) }
+      if (!cacheDir.exists()) cacheDir.mkdirs()
+      fixWebViewPermissions(cacheDir, targetUid)
+    }
+      .onFailure { Log.w(TAG, "WebView permission fix failed", it) }
   }
 
   fun obtainManagerBinder(heartbeat: IBinder, pid: Int, uid: Int): IBinder {
@@ -231,7 +232,7 @@ object ManagerService : IManagerService.Stub() {
   }
 
   fun isRunningManager(pid: Int, uid: Int): Boolean =
-      pid == managerPid && ConfigCache.isManager(uid)
+    pid == managerPid && ConfigCache.isManager(uid)
 
   override fun getProtocolVersion() = IManagerService.PROTOCOL_VERSION
 
@@ -244,11 +245,12 @@ object ManagerService : IManagerService.Stub() {
   override fun getBuildStamp(): String? = BuildConfig.VERSION_HASH.takeIf { it.isNotBlank() }
 
   override fun getInstalledPackagesFromAllUsers(
-      flags: Int,
-      filterNoProcess: Boolean
+    flags: Int,
+    filterNoProcess: Boolean,
   ): ParcelableListSlice<PackageInfo> {
     return ParcelableListSlice(
-        packageManager?.getInstalledPackagesFromAllUsers(flags, filterNoProcess) ?: emptyList())
+      packageManager?.getInstalledPackagesFromAllUsers(flags, filterNoProcess) ?: emptyList()
+    )
   }
 
   override fun getEnabledModules() = ModuleDatabase.enabledModules().toList()
@@ -262,19 +264,19 @@ object ManagerService : IManagerService.Stub() {
    * filter here.
    */
   override fun getModuleLoadFailures(): List<ModuleLoadFailure> =
-      ConfigCache.state.unloadable.map { (pkgName, why) ->
-        ModuleLoadFailure().apply {
-          packageName = pkgName
-          reason = why
-        }
+    ConfigCache.state.unloadable.map { (pkgName, why) ->
+      ModuleLoadFailure().apply {
+        packageName = pkgName
+        reason = why
       }
+    }
 
   override fun setModuleEnabled(packageName: String, enabled: Boolean) =
-      if (enabled) ModuleDatabase.enableModule(packageName)
-      else ModuleDatabase.disableModule(packageName)
+    if (enabled) ModuleDatabase.enableModule(packageName)
+    else ModuleDatabase.disableModule(packageName)
 
   override fun setModuleScope(packageName: String, scope: MutableList<ScopeEntry>) =
-      ModuleDatabase.setModuleScope(packageName, scope)
+    ModuleDatabase.setModuleScope(packageName, scope)
 
   override fun getModuleScope(packageName: String) = ModuleDatabase.getModuleScope(packageName)
 
@@ -293,9 +295,9 @@ object ManagerService : IManagerService.Stub() {
   override fun getLogParts(verbose: Boolean): List<String> = FileSystem.listLogParts(verbose)
 
   override fun getLogPart(verbose: Boolean, name: String): ParcelFileDescriptor? =
-      FileSystem.openLogPart(verbose, name)?.let {
-        ParcelFileDescriptor.open(it, ParcelFileDescriptor.MODE_READ_ONLY)
-      }
+    FileSystem.openLogPart(verbose, name)?.let {
+      ParcelFileDescriptor.open(it, ParcelFileDescriptor.MODE_READ_ONLY)
+    }
 
   /**
    * The part being written on one of the two streams.
@@ -303,8 +305,7 @@ object ManagerService : IManagerService.Stub() {
    * The two calls this replaces were not symmetric: only the modules one asked
    * [LogcatMonitor.checkLogFile] to re-open a descriptor the reader had lost. That asymmetry is
    * kept exactly as it was rather than tidied away, because levelling it either way changes when a
-   * lost descriptor is repaired, and that is a decision about the log rather than about this
-   * merge.
+   * lost descriptor is repaired, and that is a decision about the log rather than about this merge.
    */
   override fun getLiveLogPart(verbose: Boolean): ParcelFileDescriptor? {
     if (!verbose) LogcatMonitor.checkLogFile()
@@ -329,23 +330,32 @@ object ManagerService : IManagerService.Stub() {
   override fun installExistingPackageAsUser(packageName: String, userId: Int): Boolean {
     val pm = packageManager ?: return false
     return runCatching {
-          val status =
-              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                pm.installExistingPackageAsUser(
-                    packageName, userId, 0, PackageManager.INSTALL_REASON_USER, null)
-              } else {
-                pm.installExistingPackageAsUser(
-                    packageName, userId, 0, PackageManager.INSTALL_REASON_USER)
-              }
-          // Reporting an unnamed code as success would leave the manager claiming a module is
-          // in a profile that never received it.
-          if (status != INSTALL_SUCCEEDED) {
-            Log.w(TAG, "install-existing of $packageName for user $userId answered $status")
+        val status =
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            pm.installExistingPackageAsUser(
+              packageName,
+              userId,
+              0,
+              PackageManager.INSTALL_REASON_USER,
+              null,
+            )
+          } else {
+            pm.installExistingPackageAsUser(
+              packageName,
+              userId,
+              0,
+              PackageManager.INSTALL_REASON_USER,
+            )
           }
-          status == INSTALL_SUCCEEDED
+        // Reporting an unnamed code as success would leave the manager claiming a module is
+        // in a profile that never received it.
+        if (status != INSTALL_SUCCEEDED) {
+          Log.w(TAG, "install-existing of $packageName for user $userId answered $status")
         }
-        .onFailure { Log.e(TAG, "Failed to install $packageName for user $userId", it) }
-        .getOrDefault(false)
+        status == INSTALL_SUCCEEDED
+      }
+      .onFailure { Log.e(TAG, "Failed to install $packageName for user $userId", it) }
+      .getOrDefault(false)
   }
 
   override fun softReboot() = CommPosedDaemon.softReboot()
@@ -353,18 +363,19 @@ object ManagerService : IManagerService.Stub() {
   /**
    * The flashed manager APK, verified, for the manager to install as an ordinary app.
    *
-   * The same file and the same check as [FrameworkService.openManagerApk], which
-   * serves it to the host process for injection — one APK, one signature gate, whichever way it
-   * leaves the module directory.
+   * The same file and the same check as [FrameworkService.openManagerApk], which serves it to the
+   * host process for injection — one APK, one signature gate, whichever way it leaves the module
+   * directory.
    */
-  override fun getManagerApk(): ParcelFileDescriptor? =
-      runCatching {
-            InstallerVerifier.verifyInstallerSignature(FileSystem.managerApkPath.toString())
-            ParcelFileDescriptor.open(
-                FileSystem.managerApkPath.toFile(), ParcelFileDescriptor.MODE_READ_ONLY)
-          }
-          .onFailure { Log.e(TAG, "Failed to open or verify manager APK", it) }
-          .getOrNull()
+  override fun getManagerApk(): ParcelFileDescriptor? = runCatching {
+    InstallerVerifier.verifyInstallerSignature(FileSystem.managerApkPath.toString())
+    ParcelFileDescriptor.open(
+      FileSystem.managerApkPath.toFile(),
+      ParcelFileDescriptor.MODE_READ_ONLY,
+    )
+  }
+    .onFailure { Log.e(TAG, "Failed to open or verify manager APK", it) }
+    .getOrNull()
 
   override fun reboot() {
     powerManager?.reboot(false, null, false)
@@ -375,57 +386,56 @@ object ManagerService : IManagerService.Stub() {
     var result = false
 
     val sender =
-        object : IIntentSender.Stub() {
-          override fun send(
-              code: Int,
-              intent: Intent,
-              resolvedType: String?,
-              whitelistToken: IBinder?,
-              finishedReceiver: android.content.IIntentReceiver?,
-              requiredPermission: String?,
-              options: Bundle?
-          ) {
-            val status =
-                intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-            result = status == PackageInstaller.STATUS_SUCCESS
-            latch.countDown()
-          }
-
-          override fun send(
-              code: Int,
-              intent: Intent,
-              resolvedType: String?,
-              finishedReceiver: android.content.IIntentReceiver?,
-              requiredPermission: String?,
-              options: Bundle?
-          ): Int {
-            send(code, intent, resolvedType, null, finishedReceiver, requiredPermission, options)
-            return 0
-          }
+      object : IIntentSender.Stub() {
+        override fun send(
+          code: Int,
+          intent: Intent,
+          resolvedType: String?,
+          whitelistToken: IBinder?,
+          finishedReceiver: android.content.IIntentReceiver?,
+          requiredPermission: String?,
+          options: Bundle?,
+        ) {
+          val status =
+            intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+          result = status == PackageInstaller.STATUS_SUCCESS
+          latch.countDown()
         }
+
+        override fun send(
+          code: Int,
+          intent: Intent,
+          resolvedType: String?,
+          finishedReceiver: android.content.IIntentReceiver?,
+          requiredPermission: String?,
+          options: Bundle?,
+        ): Int {
+          send(code, intent, resolvedType, null, finishedReceiver, requiredPermission, options)
+          return 0
+        }
+      }
 
     // Using reflection to wrap the AIDL stub into an Android IntentSender
     val intentSender =
-        runCatching {
-              val constructor =
-                  IntentSender::class.java.getDeclaredConstructor(IIntentSender::class.java)
-              constructor.isAccessible = true
-              constructor.newInstance(sender)
-            }
-            .getOrNull() ?: return false
+      runCatching {
+        val constructor = IntentSender::class.java.getDeclaredConstructor(IIntentSender::class.java)
+        constructor.isAccessible = true
+        constructor.newInstance(sender)
+      }
+        .getOrNull() ?: return false
 
     val pkg = VersionedPackage(packageName, PackageManager.VERSION_CODE_HIGHEST)
     val allUsers = userId == IManagerService.ALL_USERS
     val flag = if (allUsers) 0x00000002 else 0 // DELETE_ALL_USERS flag
 
     runCatching {
-          packageManager
-              ?.packageInstaller
-              ?.uninstall(pkg, "android", flag, intentSender, if (allUsers) 0 else userId)
-        }
-        .onFailure {
-          return false
-        }
+      packageManager
+        ?.packageInstaller
+        ?.uninstall(pkg, "android", flag, intentSender, if (allUsers) 0 else userId)
+    }
+      .onFailure {
+        return false
+      }
 
     // Bounded, because this runs on a binder thread and the status is a broadcast the package
     // installer may never send — a device-policy refusal, a user removed mid-uninstall, a wedged
@@ -444,8 +454,12 @@ object ManagerService : IManagerService.Stub() {
   }
 
   override fun isSepolicyLoaded() =
-      SELinux.checkSELinuxAccess(
-          "u:r:dex2oat:s0", "u:object_r:dex2oat_exec:s0", "file", "execute_no_trans")
+    SELinux.checkSELinuxAccess(
+      "u:r:dex2oat:s0",
+      "u:object_r:dex2oat_exec:s0",
+      "file",
+      "execute_no_trans",
+    )
 
   override fun getUsers(): List<DeviceUser> {
     return userManager?.getRealUsers()?.map {
@@ -459,8 +473,8 @@ object ManagerService : IManagerService.Stub() {
   /**
    * The users holding [packageName], by the same `isPackageAvailable` predicate
    * [getInstalledPackagesFromAllUsers] filters each user's rows by, so both mean one thing by
-   * "holds". One transaction per user: enumerating every package of every user to answer a
-   * question about one package is what exhausts this process's binder heap.
+   * "holds". One transaction per user: enumerating every package of every user to answer a question
+   * about one package is what exhausts this process's binder heap.
    *
    * Empty both for "no user holds it" and for a user service out of reach, which is why callers
    * subtract it from [getUsers] rather than inverting it.
@@ -468,7 +482,10 @@ object ManagerService : IManagerService.Stub() {
   override fun getPackageUsers(packageName: String): IntArray {
     val pm = packageManager ?: return IntArray(0)
     val users = userManager?.getRealUsers() ?: return IntArray(0)
-    return users.filter { pm.isPackageAvailable(packageName, it.id, true) }.map { it.id }.toIntArray()
+    return users
+      .filter { pm.isPackageAvailable(packageName, it.id, true) }
+      .map { it.id }
+      .toIntArray()
   }
 
   /**
@@ -480,11 +497,11 @@ object ManagerService : IManagerService.Stub() {
   override fun getUserIcon(userId: Int): ParcelFileDescriptor? {
     val manager = userManager ?: return null
     return runCatching {
-          manager.javaClass
-              .getMethod("getUserIcon", Int::class.javaPrimitiveType)
-              .invoke(manager, userId) as? ParcelFileDescriptor
-        }
-        .getOrNull()
+      manager.javaClass
+        .getMethod("getUserIcon", Int::class.javaPrimitiveType)
+        .invoke(manager, userId) as? ParcelFileDescriptor
+    }
+      .getOrNull()
   }
 
   override fun isSystemServerAttached() = SystemServerService.systemServerRequested
@@ -496,8 +513,9 @@ object ManagerService : IManagerService.Stub() {
       if (currentUser != null && currentUser.id != parent) {
         if (activityManager?.switchUser(parent) == false) return -1
         val wm =
-            IWindowManager.Stub.asInterface(
-                android.os.ServiceManager.getService(Context.WINDOW_SERVICE))
+          IWindowManager.Stub.asInterface(
+            android.os.ServiceManager.getService(Context.WINDOW_SERVICE)
+          )
         wm?.lockNow(null)
       }
     }
@@ -505,32 +523,33 @@ object ManagerService : IManagerService.Stub() {
   }
 
   override fun queryIntentActivitiesAsUser(
-      intent: Intent,
-      flags: Int,
-      userId: Int
+    intent: Intent,
+    flags: Int,
+    userId: Int,
   ): ParcelableListSlice<ResolveInfo> {
     return ParcelableListSlice(
-        packageManager?.queryIntentActivitiesCompat(intent, intent.type, flags, userId)
-            ?: emptyList())
+      packageManager?.queryIntentActivitiesCompat(intent, intent.type, flags, userId) ?: emptyList()
+    )
   }
 
   override fun isDex2OatInliningDisabled() =
-      SystemProperties.get("dalvik.vm.dex2oat-flags").contains("--inline-max-code-units=0")
+    SystemProperties.get("dalvik.vm.dex2oat-flags").contains("--inline-max-code-units=0")
 
   /**
    * Android 10 and later synthesise a launcher entry for an installed app that declares none, and
    * `show_hidden_icon_apps_enabled` is the switch for that: 1 shows them, 0 leaves them hidden.
    *
-   * Read and written by running `settings`, which is neither laziness nor a shortcut. Two in-process
-   * routes were tried on a Pixel 6 running Android 17 and both are closed to this process:
+   * Read and written by running `settings`, which is neither laziness nor a shortcut. Two
+   * in-process routes were tried on a Pixel 6 running Android 17 and both are closed to this
+   * process:
    *
-   *  * The original code called `IContentProvider.call` with the pre-Android-12 signature, the one
-   *    without an `AttributionSource`. That method has not existed since Android 12, so every press
-   *    threw `NoSuchMethodError` — logged at warning level, swallowed, and the switch moved anyway.
-   *  * Going through `ActivityThread.getSystemContext().getContentResolver()` then fails at the
-   *    other end: `SecurityException: Unable to find app for caller … when getting content provider
-   *    settings`. The daemon has an ActivityThread but no application record, so the system will
-   *    not hand it a provider.
+   * * The original code called `IContentProvider.call` with the pre-Android-12 signature, the one
+   *   without an `AttributionSource`. That method has not existed since Android 12, so every press
+   *   threw `NoSuchMethodError` — logged at warning level, swallowed, and the switch moved anyway.
+   * * Going through `ActivityThread.getSystemContext().getContentResolver()` then fails at the
+   *   other end: `SecurityException: Unable to find app for caller … when getting content provider
+   *   settings`. The daemon has an ActivityThread but no application record, so the system will not
+   *   hand it a provider.
    *
    * The command is stable across versions in a way that the hidden binder interface demonstrably is
    * not, and the daemon is root, so it is entitled to run it. This codebase already shells out for
@@ -538,17 +557,16 @@ object ManagerService : IManagerService.Stub() {
    */
   override fun setForcedLauncherIcons(force: Boolean) {
     runCatching { settingsCommand("put", if (force) "1" else "0") }
-        .onFailure { Log.w(TAG, "setForcedLauncherIcons failed", it) }
+      .onFailure { Log.w(TAG, "setForcedLauncherIcons failed", it) }
   }
 
-  override fun isForcedLauncherIcons(): Boolean =
-      runCatching {
-            // Unset must read as the platform default of 1, not as "off" — otherwise the switch
-            // shows the opposite of what the system is doing on every device where nobody has
-            // touched it.
-            settingsCommand("get")?.trim().let { it.isNullOrEmpty() || it == "null" || it == "1" }
-          }
-          .getOrDefault(true)
+  override fun isForcedLauncherIcons(): Boolean = runCatching {
+    // Unset must read as the platform default of 1, not as "off" — otherwise the switch
+    // shows the opposite of what the system is doing on every device where nobody has
+    // touched it.
+    settingsCommand("get")?.trim().let { it.isNullOrEmpty() || it == "null" || it == "1" }
+  }
+    .getOrDefault(true)
 
   private fun settingsCommand(verb: String, value: String? = null): String? {
     val command = buildList {
@@ -568,7 +586,6 @@ object ManagerService : IManagerService.Stub() {
     FileSystem.getLogs(zipFd)
   }
 
-
   override fun isStatusNotificationEnabled() = PreferenceStore.isStatusNotificationEnabled()
 
   override fun setStatusNotificationEnabled(enable: Boolean) {
@@ -585,38 +602,80 @@ object ManagerService : IManagerService.Stub() {
   override fun optimizePackage(packageName: String) = PackageOptimizer.optimize(packageName)
 
   override fun getDex2OatWrapperState() =
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Dex2OatServer.compatibility else 0
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Dex2OatServer.compatibility else 0
 
   override fun setIncludeNewApps(packageName: String, userId: Int, enabled: Boolean) =
-      ModuleDatabase.setIncludeNewApps(packageName, userId, enabled)
+    ModuleDatabase.setIncludeNewApps(packageName, userId, enabled)
 
   override fun getIncludeNewApps(packageName: String, userId: Int) =
-      ModuleDatabase.getIncludeNewApps(packageName, userId)
+    ModuleDatabase.getIncludeNewApps(packageName, userId)
 
   override fun getRootImplementation() = RootImplementation.implementation
-
 
   override fun installFrameworkZip(zipPath: String, receiver: IFrameworkInstallReceiver) {
     // Off the binder thread: a flash takes seconds to minutes, and holding a binder thread for its
     // duration starves everything else the manager asks of the daemon meanwhile — including the
     // log reads the install screen is doing to show what is happening.
     Thread {
-          val exit =
-              RootImplementation.install(zipPath) { line ->
-                runCatching { receiver.onLine(line) }
-                    .onFailure {
-                      // The manager went away mid-flash. Keep installing — stopping now would
-                      // leave the module tree half-written — and keep logging, which is the only
-                      // record left.
-                      Log.w(TAG, "Install receiver is gone; continuing", it)
-                    }
-              }
-          runCatching { receiver.onFinished(exit) }
-              .onFailure { Log.w(TAG, "Could not report install result", it) }
+      val exit =
+        RootImplementation.install(zipPath) { line ->
+          runCatching { receiver.onLine(line) }
+            .onFailure {
+              // The manager went away mid-flash. Keep installing — stopping now would
+              // leave the module tree half-written — and keep logging, which is the only
+              // record left.
+              Log.w(TAG, "Install receiver is gone; continuing", it)
+            }
         }
-        .apply {
-          name = "commposed-framework-install"
-          start()
-        }
+      runCatching { receiver.onFinished(exit) }
+        .onFailure { Log.w(TAG, "Could not report install result", it) }
+    }
+      .apply {
+        name = "commposed-framework-install"
+        start()
+      }
   }
+
+  override fun stageZipModule(
+    requestId: String,
+    archiveFd: ParcelFileDescriptor,
+    expectedModuleId: String?,
+  ): String = archiveFd.use {
+    org.commposed.daemon.data.ZipModuleInstaller.stage(
+      requestId,
+      ParcelFileDescriptor.dup(it.fileDescriptor),
+      expectedModuleId,
+    )
+  }
+
+  override fun getZipModuleInstallTask(taskId: String) =
+    org.commposed.daemon.data.ZipModuleInstaller.get(taskId)
+
+  override fun commitZipModule(taskId: String, action: Int) =
+    org.commposed.daemon.data.ZipModuleInstaller.commit(taskId, action)
+
+  override fun cancelZipModuleInstall(taskId: String) =
+    org.commposed.daemon.data.ZipModuleInstaller.cancel(taskId)
+
+  override fun getZipModules() = ParcelableListSlice(ModuleDatabase.zipModules())
+
+  override fun getZipModuleResources(
+    moduleId: String,
+    revision: String,
+  ): org.commposed.ipc.IModuleResourceService? {
+    if (ModuleDatabase.zipVersion(moduleId, revision) == null) return null
+    val manager = guard ?: return null
+    return ModuleResourceService(moduleId, revision) {
+      guard === manager && getCallingUid() == manager.uid && getCallingPid() == manager.pid
+    }
+  }
+
+  override fun uninstallZipModule(moduleId: String) =
+    org.commposed.daemon.data.ZipModuleInstaller.uninstall(moduleId)
+
+  override fun getZipModuleDataUsage(moduleId: String, userId: Int) =
+    org.commposed.daemon.data.ModuleDataStore.usage(moduleId, userId)
+
+  override fun clearZipModuleData(moduleId: String, userId: Int, hostId: String?) =
+    org.commposed.daemon.data.ModuleDataStore.clear(moduleId, userId, hostId)
 }
