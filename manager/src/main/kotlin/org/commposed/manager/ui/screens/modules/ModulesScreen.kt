@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.SettingsBackupRestore
 import androidx.compose.material3.Badge
@@ -47,6 +49,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconToggleButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -148,21 +151,34 @@ fun ModulesScreen(
 ) {
     var zip by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        PrimaryTabRow(selectedTabIndex = if (zip) 1 else 0) {
-            Tab(
-                selected = !zip,
-                onClick = { zip = false },
-                text = { Text(stringResource(R.string.zip_apk_tab)) },
-            )
-            Tab(
-                selected = zip,
-                onClick = { zip = true },
-                text = { Text(stringResource(R.string.zip_tab)) },
-            )
+        if (zip) {
+            ZipModulesScreen(onModuleClick = onModuleClick, onFormatChange = { zip = it })
+        } else {
+            ApkModulesScreen(onModuleClick, onOpenStore, onFormatChange = { zip = it })
         }
-        Box(Modifier.weight(1f)) {
-            if (zip) ZipModulesScreen() else ApkModulesScreen(onModuleClick, onOpenStore)
+    }
+}
+
+/** Format belongs below the module header, alongside the list it changes. */
+@Composable
+internal fun ModuleFormatSwitch(
+    zip: Boolean,
+    onSelect: (Boolean) -> Unit,
+    trailing: @Composable () -> Unit = {},
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FilledIconToggleButton(checked = !zip, onCheckedChange = { onSelect(false) }) {
+            Icon(Icons.Rounded.Android, stringResource(R.string.zip_apk_tab))
         }
+        FilledIconToggleButton(checked = zip, onCheckedChange = { onSelect(true) }) {
+            Icon(Icons.Rounded.FolderZip, stringResource(R.string.zip_tab))
+        }
+        Spacer(Modifier.weight(1f))
+        trailing()
     }
 }
 
@@ -171,6 +187,7 @@ fun ModulesScreen(
 private fun ApkModulesScreen(
     onModuleClick: (packageName: String, userId: Int) -> Unit,
     onOpenStore: (packageName: String) -> Unit,
+    onFormatChange: (Boolean) -> Unit,
     viewModel: ModulesViewModel = viewModel(factory = ModulesViewModelFactory()),
 ) {
     val tabs by viewModel.userModulesTabs.collectAsStateWithLifecycle()
@@ -364,6 +381,8 @@ private fun ApkModulesScreen(
                     },
                 search = { ModulesSearch(query, viewModel, filter, sort) },
             )
+
+            ModuleFormatSwitch(zip = false, onSelect = onFormatChange)
 
             // No blocking spinner: the pull-to-refresh indicator already reports the reload, and
             // a full-screen spinner on every route in made the list flash.
@@ -571,12 +590,12 @@ private fun ApkModulesScreen(
  * irreversible thing on this screen.
  */
 @Composable
-private fun SelectionBar(
+internal fun SelectionBar(
     count: Int,
     onClose: () -> Unit,
     onEnable: () -> Unit,
     onDisable: () -> Unit,
-    onBackup: () -> Unit,
+    onBackup: (() -> Unit)?,
     onUninstall: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -607,7 +626,8 @@ private fun SelectionBar(
             )
             SelectionAction(Icons.Rounded.CheckCircle, R.string.modules_batch_enable, onEnable)
             SelectionAction(Icons.Rounded.Block, R.string.modules_batch_disable, onDisable)
-            SelectionAction(Icons.Rounded.SaveAlt, R.string.modules_backup, onBackup)
+            if (onBackup != null)
+                SelectionAction(Icons.Rounded.SaveAlt, R.string.modules_backup, onBackup)
             SelectionAction(
                 Icons.Rounded.Delete,
                 R.string.action_uninstall,

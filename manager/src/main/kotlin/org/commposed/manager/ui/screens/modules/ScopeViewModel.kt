@@ -191,13 +191,10 @@ class ScopeViewModel(
     val hasCompanion: StateFlow<Boolean?> = _companion.asStateFlow()
 
     init {
-        findCompanion()
         // Written back as they change rather than on the way out: this screen is left by a back
         // gesture, by the process being killed, and by the host application deciding it is done —
         // and only the first of those runs any teardown of ours.
-        viewModelScope.launch {
-            showSystemApps.collect { settings.setScopeShowSystemApps(it) }
-        }
+        viewModelScope.launch { showSystemApps.collect { settings.setScopeShowSystemApps(it) } }
         viewModelScope.launch { showGames.collect { settings.setScopeShowGames(it) } }
         viewModelScope.launch { showModules.collect { settings.setScopeShowModules(it) } }
         viewModelScope.launch { sort.collect { settings.setScopeSort(it.name.lowercase()) } }
@@ -485,23 +482,36 @@ class ScopeViewModel(
                 savedScope.value = saved
                 draftScope.value = saved
 
-                val info =
-                    withContext(Dispatchers.IO) {
-                        runCatching {
-                            packageManager.getApplicationInfo(
-                                modulePackageName,
-                                android.content.pm.PackageManager.GET_META_DATA,
-                            )
+                // ZIP identities have no PackageManager entry. Both list and notification
+                // routes carry the same identity, so resolve its format here.
+                val zip =
+                    daemonClient
+                        .getZipModules()
+                        .onFailure {
+                            logW("scope: reading ZIP module $modulePackageName failed", it)
                         }
-                            .onFailure { e ->
-                                logW(
-                                    "scope: package info for $modulePackageName (user $userId) " +
-                                        "unavailable, no recommended scope",
-                                    e,
+                        .getOrNull()
+                        ?.firstOrNull { it.moduleId == modulePackageName }
+                if (zip != null) _companion.value = false else findCompanion()
+                val info =
+                    if (zip != null) null
+                    else
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                packageManager.getApplicationInfo(
+                                    modulePackageName,
+                                    android.content.pm.PackageManager.GET_META_DATA,
                                 )
                             }
-                            .getOrNull()
-                    }
+                                .onFailure { e ->
+                                    logW(
+                                        "scope: package info for $modulePackageName (user $userId) " +
+                                            "unavailable, no recommended scope",
+                                        e,
+                                    )
+                                }
+                                .getOrNull()
+                        }
                 // One inspection, two answers: what the module asks to hook, and which generation
                 // of module it is. Both come out of the same pass over the APK, and opening it is
                 // the expensive part.
@@ -524,14 +534,20 @@ class ScopeViewModel(
                     }
                 }
                 val recommended =
-                    manifest?.let { RecommendedScope(it.scope, it.staticScope) }
+                    zip?.let { RecommendedScope(it.declaredScope.toList(), it.staticScope) }
+                        ?: manifest?.let { RecommendedScope(it.scope, it.staticScope) }
                         ?: RecommendedScope.NONE
 
                 _uiState.value =
                     ScopeUiState(
                         moduleName =
-                            info?.loadLabel(packageManager)?.toString() ?: modulePackageName,
-                        isEnabled = modulePackageName in moduleRepository.enabledModulesState.value,
+                            zip?.name
+                                ?: info?.loadLabel(packageManager)?.toString()
+                                ?: modulePackageName,
+                        isEnabled =
+                            zip?.enabled
+                                ?: (modulePackageName in
+                                    moduleRepository.enabledModulesState.value),
                         includeNewApps =
                             daemonClient
                                 .getIncludeNewApps(modulePackageName, userId)
@@ -545,9 +561,10 @@ class ScopeViewModel(
                         // the state a module is in while its scope is being chosen for the first
                         // time.
                         supported =
-                            manifest != null &&
-                                !manifest.isLegacy &&
-                                manifest.targetApiVersion >= 101,
+                            zip != null ||
+                                (manifest != null &&
+                                    !manifest.isLegacy &&
+                                    manifest.targetApiVersion >= 101),
                     )
             } finally {
                 if (_uiState.value.loading) {
@@ -954,9 +971,7 @@ class ScopeViewModel(
                             it.write("[\n  $payload\n]".toByteArray())
                         } ?: error("could not open the file")
                     }
-                        .onFailure { e ->
-                            logE("scope: backup of $modulePackageName failed", e)
-                        }
+                        .onFailure { e -> logE("scope: backup of $modulePackageName failed", e) }
                         .isSuccess
                 }
             onDone(ok)

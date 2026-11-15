@@ -3,7 +3,6 @@ package org.commposed.manager.ui.screens.modules
 import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,8 +21,6 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -34,7 +31,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
@@ -50,8 +46,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,6 +59,7 @@ import org.commposed.manager.R
 import org.commposed.manager.di.ServiceLocator
 import org.commposed.manager.ui.theme.LocalizedOverlay
 import org.commposed.ui.ApiBadge
+import org.commposed.ui.ModuleRow
 import org.commposed.ui.SharedAlertDialog
 import org.commposed.ui.SheetAction
 import org.commposed.ui.SheetHeading
@@ -72,78 +67,38 @@ import org.commposed.ui.ToggleRow
 import org.commposed.ui.sheetRowColors
 
 @Composable
-internal fun ZipModuleCard(
+internal fun ZipModuleRow(
     module: ZipModuleInfo,
+    selected: Boolean,
     onClick: () -> Unit,
-    onEnabled: (Boolean) -> Unit,
+    onIconClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val switchLabel = stringResource(R.string.zip_enabled_module, module.name)
-    Card(
+    ModuleRow(
+        icon = { ZipIcon(module) },
+        name = module.name,
+        versionName = module.version,
+        description = module.description,
+        apiBadge = { ApiBadge("API", module.targetApiVersion.toString()) },
+        nameColor = if (module.enabled) colors.primary else colors.onSurface,
+        dimmed = !module.enabled,
+        selected = selected,
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerLow),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                ZipIcon(module)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        onIconClick = onIconClick,
+        onLongClick = onLongClick,
+        onIconLongClick = onLongClick,
+        note =
+            if (module.enabled && module.loadFailure != 0) {
+                {
                     Text(
-                        module.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (module.enabled) colors.primary else colors.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        module.version,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        stringResource(R.string.zip_load_failed),
+                        color = colors.error,
+                        style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-                Switch(
-                    module.enabled,
-                    onEnabled,
-                    Modifier.semantics { contentDescription = switchLabel },
-                )
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    module.moduleId,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (module.description.isNotBlank())
-                    Text(
-                        module.description,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    zipStatus(module),
-                    style = MaterialTheme.typography.labelMedium,
-                    color =
-                        if (module.enabled && module.loadFailure != 0) colors.error
-                        else colors.onSurfaceVariant,
-                )
-                ApiBadge("API", module.targetApiVersion.toString())
-            }
-        }
-    }
+            } else null,
+    )
 }
 
 @Composable
@@ -187,10 +142,10 @@ internal fun ZipModuleDetails(
     module: ZipModuleInfo,
     model: ZipModulesViewModel,
     onDismiss: () -> Unit,
+    onScope: () -> Unit,
     onUpdate: () -> Unit,
 ) {
     val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
-    var editScope by rememberSaveable { mutableStateOf(false) }
     var uninstall by remember { mutableStateOf(false) }
     var clear by remember { mutableStateOf(false) }
     var users by remember { mutableStateOf<List<DeviceUser>>(emptyList()) }
@@ -289,7 +244,7 @@ internal fun ZipModuleDetails(
                         SheetAction(
                             stringResource(R.string.zip_scope),
                             Icons.Rounded.SelectAll,
-                            { editScope = true },
+                            onScope,
                         )
                         SheetAction(
                             stringResource(R.string.zip_update),
@@ -514,7 +469,6 @@ internal fun ZipModuleDetails(
             }
         }
     }
-    if (editScope) ZipScopeDialog(module, model, onDismiss = { editScope = false })
     if (uninstall || clear)
         SharedAlertDialog(
             onDismissRequest = {

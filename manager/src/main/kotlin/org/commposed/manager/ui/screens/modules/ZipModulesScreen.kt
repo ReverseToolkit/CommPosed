@@ -1,6 +1,7 @@
 package org.commposed.manager.ui.screens.modules
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -8,18 +9,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -31,7 +29,6 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -41,7 +38,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -56,9 +52,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -71,21 +68,36 @@ import org.commposed.ipc.DeviceUser
 import org.commposed.ipc.IManagerService
 import org.commposed.ipc.ZipModuleInfo
 import org.commposed.manager.R
-import org.commposed.manager.data.model.AppInfo
 import org.commposed.manager.di.ServiceLocator
-import org.commposed.ui.AppIcon
 import org.commposed.ui.PanelEmptyState
 import org.commposed.ui.PanelHeader
 import org.commposed.ui.SearchField
 import org.commposed.ui.SharedAlertDialog
 
 @Composable
-fun ZipModulesScreen(viewModel: ZipModulesViewModel = viewModel()) {
+fun ZipModulesScreen(
+    onModuleClick: (String, Int) -> Unit,
+    onFormatChange: (Boolean) -> Unit,
+    viewModel: ZipModulesViewModel = viewModel(),
+) {
     val modules by viewModel.modules.collectAsStateWithLifecycle()
     val task by viewModel.task.collectAsStateWithLifecycle()
     val copying by viewModel.copying.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var selection by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var confirmUninstall by remember { mutableStateOf(false) }
+    var scopeUser by rememberSaveable { mutableStateOf(0) }
+    val users by
+        produceState<List<DeviceUser>>(emptyList()) {
+            runCatching { viewModel.users() }.onSuccess { value = it }
+        }
+    val haptics = LocalHapticFeedback.current
+    fun select(id: String) {
+        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+        selection = if (id in selection) selection - id else selection + id
+    }
+    BackHandler(selection.isNotEmpty()) { selection = emptyList() }
     var expectedId by rememberSaveable { mutableStateOf<String?>(null) }
     val launcher =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -113,9 +125,36 @@ fun ZipModulesScreen(viewModel: ZipModulesViewModel = viewModel()) {
                     compareByDescending<ZipModuleInfo> { it.enabled }.thenBy { it.name.lowercase() }
                 )
         }
+    LaunchedEffect(modules, loading) {
+        if (!loading) selection = selection.filter { id -> modules.any { it.moduleId == id } }
+    }
     Column(Modifier.fillMaxSize()) {
         PanelHeader(
-            title = stringResource(R.string.zip_tab),
+            title = stringResource(R.string.nav_modules),
+            titleOverlay =
+                if (selection.isEmpty()) null
+                else {
+                    {
+                        SelectionBar(
+                            count = selection.size,
+                            onClose = { selection = emptyList() },
+                            onEnable = {
+                                modules
+                                    .filter { it.moduleId in selection }
+                                    .forEach { viewModel.enabled(it, true) }
+                                selection = emptyList()
+                            },
+                            onDisable = {
+                                modules
+                                    .filter { it.moduleId in selection }
+                                    .forEach { viewModel.enabled(it, false) }
+                                selection = emptyList()
+                            },
+                            onBackup = null,
+                            onUninstall = { confirmUninstall = true },
+                        )
+                    }
+                },
             description = {
                 Text(
                     stringResource(
@@ -158,6 +197,9 @@ fun ZipModulesScreen(viewModel: ZipModulesViewModel = viewModel()) {
                 )
             },
         )
+        ModuleFormatSwitch(zip = true, onSelect = onFormatChange) {
+            if (users.size > 1) UserPicker(users, scopeUser) { scopeUser = it }
+        }
         if (copying) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Text(
@@ -211,15 +253,25 @@ fun ZipModulesScreen(viewModel: ZipModulesViewModel = viewModel()) {
             else ->
                 LazyColumn(
                     Modifier.weight(1f),
-                    contentPadding =
-                        PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp),
                 ) {
                     items(visible, key = { it.moduleId }) { module ->
-                        ZipModuleCard(
+                        ZipModuleRow(
                             module,
-                            onClick = { selected = module.moduleId },
-                            onEnabled = { viewModel.enabled(module, it) },
+                            selected = module.moduleId in selection,
+                            onClick = {
+                                if (selection.isNotEmpty()) select(module.moduleId)
+                                else onModuleClick(module.moduleId, scopeUser)
+                            },
+                            onIconClick = { select(module.moduleId) },
+                            onLongClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                selected = module.moduleId
+                            },
+                        )
+                        HorizontalDivider(
+                            Modifier.padding(start = 108.dp, end = 32.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                         )
                     }
                 }
@@ -232,6 +284,10 @@ fun ZipModulesScreen(viewModel: ZipModulesViewModel = viewModel()) {
                 module,
                 viewModel,
                 onDismiss = { selected = null },
+                onScope = {
+                    selected = null
+                    onModuleClick(module.moduleId, scopeUser)
+                },
                 onUpdate = {
                     expectedId = module.moduleId
                     selected = null
@@ -239,6 +295,39 @@ fun ZipModulesScreen(viewModel: ZipModulesViewModel = viewModel()) {
                 },
             )
         }
+    if (confirmUninstall)
+        SharedAlertDialog(
+            onDismissRequest = { confirmUninstall = false },
+            title = { Text(stringResource(R.string.modules_uninstall_title)) },
+            text = {
+                Text(
+                    pluralStringResource(
+                        R.plurals.modules_uninstall_body,
+                        selection.size,
+                        selection.size,
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        modules.filter { it.moduleId in selection }.forEach(viewModel::uninstall)
+                        selection = emptyList()
+                        confirmUninstall = false
+                    }
+                ) {
+                    Text(
+                        stringResource(R.string.zip_uninstall),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmUninstall = false }) {
+                    Text(stringResource(R.string.zip_cancel))
+                }
+            },
+        )
     task?.let { current ->
         val preview = current.module
         val previous = modules.firstOrNull { it.moduleId == preview?.moduleId }
@@ -404,186 +493,4 @@ internal fun UserPicker(users: List<DeviceUser>, selected: Int, onSelect: (Int) 
             }
         }
     }
-}
-
-@Composable
-internal fun ZipScopeDialog(
-    module: ZipModuleInfo,
-    model: ZipModulesViewModel,
-    onDismiss: () -> Unit,
-) {
-    var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
-    var users by remember { mutableStateOf<List<DeviceUser>>(emptyList()) }
-    var selected by remember { mutableStateOf<Set<Pair<String, Int>>>(emptySet()) }
-    var user by rememberSaveable { mutableStateOf(0) }
-    var query by rememberSaveable { mutableStateOf("") }
-    var ready by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
-    var include by remember { mutableStateOf(false) }
-    var includeReady by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val actions = rememberCoroutineScope()
-    val context = LocalContext.current
-    LaunchedEffect(module.moduleId) {
-        try {
-            users = model.users()
-            apps = model.scopeApps()
-            selected = model.scope(module.moduleId)
-            ready = true
-        } catch (failure: Exception) {
-            error = failure.message
-        }
-    }
-    LaunchedEffect(module.moduleId, user) {
-        includeReady = false
-        ServiceLocator.daemon
-            .getIncludeNewApps(module.moduleId, user)
-            .onSuccess {
-                include = it
-                includeReady = true
-            }
-            .onFailure { error = it.message }
-    }
-    fun toggle(key: Pair<String, Int>) {
-        selected = if (key in selected) selected - key else selected + key
-    }
-    SharedAlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
-        title = { Text(stringResource(R.string.zip_scope)) },
-        confirmButton = {
-            TextButton(
-                enabled = ready && !saving,
-                onClick = {
-                    saving = true
-                    actions.launch {
-                        try {
-                            if (model.saveScope(module.moduleId, selected)) onDismiss()
-                            else error = context.getString(R.string.zip_action_failed)
-                        } catch (failure: Exception) {
-                            error = failure.message
-                        } finally {
-                            saving = false
-                        }
-                    }
-                },
-            ) {
-                Text(stringResource(R.string.zip_save_scope))
-            }
-        },
-        dismissButton = {
-            TextButton(enabled = !saving, onClick = onDismiss) {
-                Text(stringResource(R.string.zip_cancel))
-            }
-        },
-        text = {
-            Column {
-                UserPicker(users, user) { user = it }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(
-                        stringResource(R.string.zip_include_new),
-                        Modifier.weight(1f).padding(top = 12.dp),
-                    )
-                    Switch(
-                        checked = include,
-                        enabled = ready && includeReady && !saving && !module.staticScope,
-                        onCheckedChange = { value ->
-                            includeReady = false
-                            val targetUser = user
-                            actions.launch {
-                                val ok =
-                                    ServiceLocator.daemon
-                                        .setIncludeNewApps(module.moduleId, targetUser, value)
-                                        .getOrDefault(false)
-                                if (!ok) error = context.getString(R.string.zip_action_failed)
-                                if (user == targetUser) {
-                                    if (ok) include = value
-                                    includeReady = true
-                                }
-                            }
-                        },
-                    )
-                }
-                SearchField(
-                    query,
-                    { query = it },
-                    stringResource(R.string.zip_search),
-                    clearContentDescription = stringResource(R.string.modules_clear_search),
-                )
-                if (module.staticScope)
-                    Text(
-                        stringResource(R.string.zip_static_scope),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                if (!ready && error == null) CircularProgressIndicator(Modifier.size(24.dp))
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                    if (!module.staticScope || "system" in module.declaredScope)
-                        item {
-                            val key = "system" to 0
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .toggleable(
-                                        value = key in selected,
-                                        enabled = ready && !saving,
-                                        role = Role.Checkbox,
-                                        onValueChange = { toggle(key) },
-                                    )
-                            ) {
-                                Checkbox(
-                                    key in selected,
-                                    onCheckedChange = null,
-                                    enabled = ready && !saving,
-                                )
-                                Text(
-                                    stringResource(R.string.zip_system),
-                                    Modifier.padding(top = 12.dp),
-                                )
-                            }
-                        }
-                    val visible = apps.filter {
-                        it.userId == user &&
-                            it.packageName != "system" &&
-                            (!module.staticScope || it.packageName in module.declaredScope) &&
-                            (query.isBlank() ||
-                                it.appName.contains(query, true) ||
-                                it.packageName.contains(query, true))
-                    }
-                    items(
-                        visible.sortedWith(
-                            compareByDescending<AppInfo> { it.packageName in module.declaredScope }
-                                .thenBy { it.appName.lowercase() }
-                        ),
-                        key = { it.packageName },
-                    ) { app ->
-                        val key = app.packageName to app.userId
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .toggleable(
-                                    value = key in selected,
-                                    enabled = ready && !saving,
-                                    role = Role.Checkbox,
-                                    onValueChange = { toggle(key) },
-                                )
-                        ) {
-                            Checkbox(
-                                key in selected,
-                                onCheckedChange = null,
-                                enabled = ready && !saving,
-                            )
-                            AppIcon(
-                                app.applicationInfo,
-                                null,
-                                Modifier.padding(top = 8.dp, end = 12.dp),
-                                size = 36.dp,
-                            )
-                            Column(Modifier.weight(1f).padding(top = 8.dp, bottom = 8.dp)) {
-                                Text(app.appName)
-                                Text(app.packageName, style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                    }
-                }
-            }
-        },
-    )
 }
