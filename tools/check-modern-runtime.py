@@ -56,6 +56,13 @@ def inspect(archive, prefix=""):
         elif name.endswith(".apk"):
             with zipfile.ZipFile(io.BytesIO(archive.read(name))) as apk:
                 inspect(apk, prefix + name + "!/")
+                if name in ("daemon.apk", "manager.apk"):
+                    classes = set().union(*(
+                        definitions(apk.read(dex)) for dex in apk.namelist()
+                        if dex.endswith(".dex")
+                    ))
+                    if "Lorg/commposed/ipc/ZipModuleInfo;" not in classes:
+                        raise ValueError(f"{prefix}{name}: ZIP list parcelable was renamed or removed")
     return runtime
 
 
