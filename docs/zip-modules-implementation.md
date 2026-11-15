@@ -55,9 +55,9 @@ python3 tools/check-modern-runtime.py zygisk/release/<Debug-or-Release>.zip
 
 ZIP 解析测试覆盖路径穿越、目录冲突、重复属性、legacy 元信息、DEX 编号、API 版本、符号链接、CRC、UTF-8、原生库条目及误打入框架 API 类。客户端测试覆盖流延迟读取、独立位置、跳过、EOF/关闭释放一次、错误不变成 EOF、缓存数组所有权及预算。APK URL 测试在 Linux `/proc/self/fd` 中针对具体临时归档检查 500 次查找/URL/元信息访问和流关闭。
 
-本次主机验证：12 项 ZIP 解析测试、5 项客户端/URL 测试通过，示例 ZIP 已经实际校验器验证；Debug 和 R8 Release 框架 ZIP 已生成，均包含 arm64-v8a、armeabi-v7a、x86、x86_64，产物类定义检查确认无 legacy API，并保留现代 API 与资源/存储 SDK。
+本次主机验证：12 项 ZIP 解析测试、6 项客户端/URL 测试通过，示例 ZIP 已经实际校验器验证；Debug 和 R8 Release 框架 ZIP 已生成，均包含 arm64-v8a、armeabi-v7a、x86、x86_64，产物类定义检查确认无 legacy API，并保留现代 API 与资源/存储 SDK。后续真机测试及发现的修复见 [真机验证记录](zip-modules-device-validation.md)。
 
-这些是主机测试，不替代 Android 上的 Binder、SQLite、SELinux 或 ART 验证。真机验收仍应在配套安装并完整重启后执行：
+这些是主机测试，不替代 Android 上的 Binder、SQLite、SELinux 或 ART 验证。以下为完整验收场景，已执行与未覆盖项目分别记录在真机验证文档中：
 
 - 用示例导入、更新、同号替换、降级、取消和卸载；验证进程内构造器和入口资源访问，以及旧资源跨版本保留。
 - 两个宿主写 shared 数据，同宿主多个进程写 host 数据；并发 CAS 一个成功一个冲突，更新/删除期间旧快照不变。
