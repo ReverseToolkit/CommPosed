@@ -87,7 +87,7 @@ internal class ModuleResourceClient(
     }
 
     fun url(path: String): URL? {
-        try {
+        val info = try {
             stat(path)
         } catch (_: FileNotFoundException) {
             return null
@@ -104,6 +104,11 @@ internal class ModuleResourceClient(
                         }
 
                         override fun getInputStream(): InputStream = openStream(path)
+
+                        override fun getContentLengthLong() = info.size
+
+                        override fun getContentLength() =
+                            if (info.size <= Int.MAX_VALUE) info.size.toInt() else -1
 
                         override fun getUseCaches() = false
                     }

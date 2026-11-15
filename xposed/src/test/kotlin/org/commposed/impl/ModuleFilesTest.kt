@@ -1,10 +1,44 @@
 package org.commposed.impl
 
 import java.io.IOException
+import org.commposed.ipc.IModuleResourceService
+import org.commposed.ipc.ResourceChunk
+import org.commposed.ipc.ResourceStat
 import org.junit.Assert.*
 import org.junit.Test
 
 class ModuleFilesTest {
+    @Test
+    fun resourceUrlReportsLengthWithoutReadingContent() {
+        var reads = 0
+        var size = 17L
+        val service = object : IModuleResourceService {
+            override fun asBinder(): android.os.IBinder? = null
+
+            override fun stat(path: String) = ResourceStat().apply {
+                status = if (path == "assets/file") 0 else 1
+                this.size = size
+                contentSha256 = "digest"
+            }
+
+            override fun readChunk(path: String, offset: Long, length: Int): ResourceChunk {
+                reads++
+                throw AssertionError("Metadata access must not read content")
+            }
+        }
+        val client = ModuleResourceClient("test.module", "revision", service)
+        val connection = client.url("assets/file")!!.openConnection()
+        assertEquals(17L, connection.contentLengthLong)
+        assertEquals(17, connection.contentLength)
+        assertFalse(connection.useCaches)
+        size = Int.MAX_VALUE.toLong() + 1
+        val large = client.url("assets/file")!!.openConnection()
+        assertEquals(size, large.contentLengthLong)
+        assertEquals(-1, large.contentLength)
+        assertNull(client.url("assets/missing"))
+        assertEquals(0, reads)
+    }
+
     @Test
     fun streamsHaveIndependentPositionsAndDoNotReadUntilNeeded() {
         var calls = 0
