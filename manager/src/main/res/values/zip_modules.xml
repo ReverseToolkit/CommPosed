@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="zip_tab">ZIP modules</string>
+    <string name="zip_apk_tab">APK modules</string>
+    <string name="zip_import">Import ZIP</string>
+    <string name="zip_refresh">Refresh</string>
+    <string name="zip_device_note">ZIP modules are installed once for the device. Choose target users in Scope.</string>
+    <string name="zip_empty">No ZIP modules installed.</string>
+    <string name="zip_preview">Review installation</string>
+    <string name="zip_installed">Installation complete</string>
+    <string name="zip_failed">Import failed</string>
+    <string name="zip_cancelled">Import cancelled</string>
+    <string name="zip_working">Reading and validating module…</string>
+    <string name="zip_version_change">Version code: %1$d → %2$d</string>
+    <string name="zip_downgrade">This is a downgrade. Existing data will be kept; older code may not understand newer data.</string>
+    <string name="zip_replace">Replace a different build with the same version code. Existing processes keep their current code until reload or restart.</string>
+    <string name="zip_update_note">Existing data and scope will be kept. Running processes need reload or restart.</string>
+    <string name="zip_confirm_install">Confirm installation</string>
+    <string name="zip_close">Close</string>
+    <string name="zip_cancel">Cancel</string>
+    <string name="zip_revision">Installed revision: %1$s</string>
+    <string name="zip_published">Ready for new processes</string>
+    <string name="zip_pending">Waiting for runtime publication</string>
+    <string name="zip_scope">Scope</string>
+    <string name="zip_update">Update</string>
+    <string name="zip_uninstall">Uninstall</string>
+    <string name="zip_running">Running processes</string>
+    <string name="zip_restart_note">Code already loaded stays in a process until reload or restart. Native libraries require a restart.</string>
+    <string name="zip_no_targets">No recorded running processes.</string>
+    <string name="zip_stale">Previous generation · reload or restart required</string>
+    <string name="zip_reloading">Reloading…</string>
+    <string name="zip_reload_failed">Last reload failed</string>
+    <string name="zip_current">Current generation</string>
+    <string name="zip_reload">Reload Java module</string>
+    <string name="zip_action_failed">The framework refused this change. Refresh and try again.</string>
+    <string name="zip_data">Module data</string>
+    <string name="zip_data_host">Host package (empty = all data)</string>
+    <string name="zip_usage">User data usage: %1$s</string>
+    <string name="zip_clear_all">Clear all data for this user</string>
+    <string name="zip_clear_host">Clear this host’s data</string>
+    <string name="zip_uninstall_note">Uninstall this module for the whole device and delete its data? Running code remains until its process exits.</string>
+    <string name="zip_clear_note">Permanently delete the selected data? Existing data clients will be revoked. Restart affected target processes before using module storage again.</string>
+    <string name="zip_confirm">Confirm</string>
+    <string name="zip_save_scope">Save scope and enable</string>
+    <string name="zip_search">Search applications</string>
+    <string name="zip_static_scope">Only the module’s declared targets can be selected.</string>
+    <string name="zip_system">System framework · device-wide</string>
+</resources>

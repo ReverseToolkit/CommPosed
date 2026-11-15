@@ -1,13 +1,13 @@
 package org.commposed.manager.ipc
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.withContext
-import org.commposed.ipc.IFrameworkInstallReceiver
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import org.commposed.ipc.IFrameworkInstallReceiver
 import org.commposed.ipc.IManagerService
 import org.commposed.manager.logE
 import org.commposed.manager.logW
@@ -52,9 +52,77 @@ class DaemonClient(private val serviceState: StateFlow<IManagerService?>) {
             }
         }
 
+    suspend fun getZipModules(): Result<List<org.commposed.ipc.ZipModuleInfo>> = runIpc {
+        @Suppress("UNCHECKED_CAST") (it.zipModules.list as List<org.commposed.ipc.ZipModuleInfo>)
+    }
+
+    suspend fun stageZipModule(
+        requestId: String,
+        fd: android.os.ParcelFileDescriptor,
+        expectedId: String?,
+    ): Result<String?> = runIpc { it.stageZipModule(requestId, fd, expectedId) }
+
+    suspend fun getZipTask(id: String) = runIpc { it.getZipModuleInstallTask(id) }
+
+    suspend fun commitZipTask(id: String, action: Int) = runIpc { it.commitZipModule(id, action) }
+
+    suspend fun cancelZipTask(id: String) = runIpc { it.cancelZipModuleInstall(id) }
+
+    suspend fun uninstallZipModule(id: String) = runIpc { it.uninstallZipModule(id) }
+
+    suspend fun zipTargets(id: String) = runIpc { it.getZipModuleTargets(id) }
+
+    suspend fun reloadZipTarget(id: String, targetId: Long) = runIpc {
+        it.reloadZipModuleTarget(id, targetId)
+    }
+
+    suspend fun zipDataUsage(id: String, user: Int) = runIpc { it.getZipModuleDataUsage(id, user) }
+
+    suspend fun clearZipData(id: String, user: Int, host: String?) = runIpc {
+        it.clearZipModuleData(id, user, host)
+    }
+
+    suspend fun zipIcon(module: org.commposed.ipc.ZipModuleInfo): Result<Bitmap?> =
+        runIpc { service ->
+            val path = module.icon ?: return@runIpc null
+            val resources =
+                service.getZipModuleResources(module.moduleId, module.revision)
+                    ?: return@runIpc null
+            val info = resources.stat(path)
+            if (info.status != 0 || info.size !in 1..(1024 * 1024)) return@runIpc null
+            val bytes = java.io.ByteArrayOutputStream(info.size.toInt())
+            var offset = 0L
+            while (offset < info.size) {
+                val chunk =
+                    resources.readChunk(path, offset, minOf(65536L, info.size - offset).toInt())
+                if (
+                    chunk.status != 0 ||
+                        chunk.data.isEmpty() ||
+                        chunk.data.size > info.size - offset
+                )
+                    return@runIpc null
+                bytes.write(chunk.data)
+                offset += chunk.data.size
+            }
+            val data = bytes.toByteArray()
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runIpc null
+            val options =
+                BitmapFactory.Options().apply {
+                    inSampleSize = 1
+                    while (
+                        bounds.outWidth / inSampleSize > 192 ||
+                            bounds.outHeight / inSampleSize > 192
+                    ) inSampleSize *= 2
+                }
+            BitmapFactory.decodeByteArray(data, 0, data.size, options)
+        }
+
     suspend fun getLibxposedApiVersion(): Result<Int> = runIpc { it.libxposedApiVersion }
 
-    suspend fun getEnabledModules(): Result<List<String>> = runIpc { it.enabledModules
+    suspend fun getEnabledModules(): Result<List<String>> = runIpc {
+        it.enabledModules
     }
 
     /**
@@ -144,7 +212,7 @@ class DaemonClient(private val serviceState: StateFlow<IManagerService?>) {
             if (!started) {
                 logE(
                     "ipc: ${target.packageName}/${target.name} refused by the activity manager " +
-                        "in user $userId (code $code)",
+                        "in user $userId (code $code)"
                 )
             }
             started
@@ -161,8 +229,8 @@ class DaemonClient(private val serviceState: StateFlow<IManagerService?>) {
      * way the screen can tell that apart from "switched off".
      *
      * A map because that is what the daemon holds and what the caller wants. It used to be a list
-     * of names plus one transaction per name to ask why, which forced the caller to seed each
-     * entry with a placeholder reason before the second round could overwrite it — so a dropped
+     * of names plus one transaction per name to ask why, which forced the caller to seed each entry
+     * with a placeholder reason before the second round could overwrite it — so a dropped
      * transaction reported a module as missing its APK, which nothing had established.
      */
     suspend fun getModuleLoadFailures(): Result<Map<String, Int>> = runIpc { service ->
@@ -182,7 +250,8 @@ class DaemonClient(private val serviceState: StateFlow<IManagerService?>) {
     suspend fun getInstalledPackagesFromAllUsers(
         flags: Int,
         filterNoProcess: Boolean,
-    ): Result<List<android.content.pm.PackageInfo>> = runIpc { it.getInstalledPackagesFromAllUsers(flags, filterNoProcess).list
+    ): Result<List<android.content.pm.PackageInfo>> = runIpc {
+        it.getInstalledPackagesFromAllUsers(flags, filterNoProcess).list
     }
 
     suspend fun setModuleScope(
@@ -193,19 +262,18 @@ class DaemonClient(private val serviceState: StateFlow<IManagerService?>) {
     /**
      * A module's configured scope.
      *
-     * The AIDL answers null for the framework's own pseudo-module row, which is not a module and has
-     * no scope — and null is emphatically not an empty scope: reading a refusal as "no rows" and
-     * writing that back is how a scope gets erased. AIDL's Java backend emits no nullability
+     * The AIDL answers null for the framework's own pseudo-module row, which is not a module and
+     * has no scope — and null is emphatically not an empty scope: reading a refusal as "no rows"
+     * and writing that back is how a scope gets erased. AIDL's Java backend emits no nullability
      * annotations, so that null arrives as an unchecked platform type; it is turned into a failure
      * here so the caller's existing error path takes it rather than a `List` that is null at
      * runtime.
      */
-    suspend fun getModuleScope(
-        packageName: String
-    ): Result<List<org.commposed.ipc.ScopeEntry>> = runIpc {
-        it.getModuleScope(packageName)
-            ?: throw IllegalArgumentException("$packageName has no scope to read")
-    }
+    suspend fun getModuleScope(packageName: String): Result<List<org.commposed.ipc.ScopeEntry>> =
+        runIpc {
+            it.getModuleScope(packageName)
+                ?: throw IllegalArgumentException("$packageName has no scope to read")
+        }
 
     suspend fun isStatusNotificationEnabled(): Result<Boolean> = runIpc {
         it.isStatusNotificationEnabled
@@ -217,7 +285,8 @@ class DaemonClient(private val serviceState: StateFlow<IManagerService?>) {
 
     suspend fun isVerboseLogEnabled(): Result<Boolean> = runIpc { it.isVerboseLogEnabled }
 
-    suspend fun setVerboseLogEnabled(enabled: Boolean): Result<Unit> = runIpc { it.setVerboseLogEnabled(enabled)
+    suspend fun setVerboseLogEnabled(enabled: Boolean): Result<Unit> = runIpc {
+        it.setVerboseLogEnabled(enabled)
     }
 
     /**
@@ -242,9 +311,10 @@ class DaemonClient(private val serviceState: StateFlow<IManagerService?>) {
      * "the daemon is unreachable" and "there is no log file yet" are different situations, the Logs
      * screen renders them differently, and a `Result<ParcelFileDescriptor>` would collapse them.
      */
-    suspend fun getLiveLogPart(verbose: Boolean): Result<android.os.ParcelFileDescriptor?> = runIpc {
-        it.getLiveLogPart(verbose)
-    }
+    suspend fun getLiveLogPart(verbose: Boolean): Result<android.os.ParcelFileDescriptor?> =
+        runIpc {
+            it.getLiveLogPart(verbose)
+        }
 
     /**
      * Closes the part being written and opens a fresh one. Nothing is deleted.
@@ -258,20 +328,24 @@ class DaemonClient(private val serviceState: StateFlow<IManagerService?>) {
         it.startNewLogPart(verbose)
     }
 
-    suspend fun forceStopPackage(packageName: String, userId: Int): Result<Unit> = runIpc { it.forceStopPackage(packageName, userId)
+    suspend fun forceStopPackage(packageName: String, userId: Int): Result<Unit> = runIpc {
+        it.forceStopPackage(packageName, userId)
     }
 
     suspend fun reboot(): Result<Unit> = runIpc { it.reboot() }
 
-    suspend fun uninstallPackage(packageName: String, userId: Int): Result<Boolean> = runIpc { it.uninstallPackage(packageName, userId)
+    suspend fun uninstallPackage(packageName: String, userId: Int): Result<Boolean> = runIpc {
+        it.uninstallPackage(packageName, userId)
     }
 
     /**
-     * Installs a package another user already holds into [userId]. No APK travels: the device
-     * keeps one copy per package name and this flips whether [userId] has it.
+     * Installs a package another user already holds into [userId]. No APK travels: the device keeps
+     * one copy per package name and this flips whether [userId] has it.
      */
     suspend fun installExistingPackageAsUser(packageName: String, userId: Int): Result<Boolean> =
-        runIpc { it.installExistingPackageAsUser(packageName, userId) }
+        runIpc {
+            it.installExistingPackageAsUser(packageName, userId)
+        }
 
     suspend fun isSepolicyLoaded(): Result<Boolean> = runIpc { it.isSepolicyLoaded }
 
@@ -289,7 +363,8 @@ class DaemonClient(private val serviceState: StateFlow<IManagerService?>) {
         service.getUserIcon(userId)?.use { BitmapFactory.decodeFileDescriptor(it.fileDescriptor) }
     }
 
-    suspend fun getUsers(): Result<List<org.commposed.ipc.DeviceUser>> = runIpc { it.users
+    suspend fun getUsers(): Result<List<org.commposed.ipc.DeviceUser>> = runIpc {
+        it.users
     }
 
     suspend fun isSystemServerAttached(): Result<Boolean> = runIpc { it.isSystemServerAttached }
@@ -317,11 +392,11 @@ class DaemonClient(private val serviceState: StateFlow<IManagerService?>) {
     /**
      * Starts an activity as another user.
      *
-     * [noUserSwitch] is not decoration. Without it, and whenever the current user is not already the
-     * target's profile parent, the daemon switches the device to that parent and locks the screen
-     * before starting the activity — right for an activity that exists in one profile only, and a
-     * startling thing to do to someone who pressed "open" on a module whose window shows for every
-     * user anyway. The resolved activity's `FLAG_SHOW_FOR_ALL_USERS` says which case this is.
+     * [noUserSwitch] is not decoration. Without it, and whenever the current user is not already
+     * the target's profile parent, the daemon switches the device to that parent and locks the
+     * screen before starting the activity — right for an activity that exists in one profile only,
+     * and a startling thing to do to someone who pressed "open" on a module whose window shows for
+     * every user anyway. The resolved activity's `FLAG_SHOW_FOR_ALL_USERS` says which case this is.
      */
     suspend fun startActivityAsUser(
         intent: android.content.Intent,
@@ -374,7 +449,7 @@ class DaemonClient(private val serviceState: StateFlow<IManagerService?>) {
     suspend fun setIncludeNewApps(
         packageName: String,
         userId: Int,
-        enable: Boolean
+        enable: Boolean,
     ): Result<Boolean> = runIpc { it.setIncludeNewApps(packageName, userId, enable) }
 
     suspend fun getRootImplementation(): Result<Int> = runIpc { it.rootImplementation }
@@ -405,4 +480,5 @@ private const val FLAG_SHOW_FOR_ALL_USERS = 0x0400
  * A module that hides its launcher icon still needs somewhere to be configured from, and this is
  * where it says so.
  */
-private const val XPOSED_MODULE_SETTINGS_CATEGORY = "de.robv.android.xposed.category.MODULE_SETTINGS"
+private const val XPOSED_MODULE_SETTINGS_CATEGORY =
+    "de.robv.android.xposed.category.MODULE_SETTINGS"

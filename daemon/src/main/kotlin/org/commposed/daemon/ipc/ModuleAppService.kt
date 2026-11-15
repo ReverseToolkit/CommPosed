@@ -46,7 +46,14 @@ private const val TAG = "CommPosedModuleAppService"
  *
  * See `IModuleService.aidl` for the other side of that distinction.
  */
-class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.Stub() {
+class ModuleAppService(module: LoadedModule) : IXposedService.Stub() {
+  // Companion services need identity and preferences, never the cached DEX descriptors.
+  private val loadedModule =
+    LoadedModule().apply {
+      packageName = module.packageName
+      appId = module.appId
+      service = module.service
+    }
 
   companion object {
     // Per-target serialization lives on the target itself; this only keeps one slow target from
@@ -299,6 +306,19 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
           runCatching { binder.unlinkToDeath(recipient, 0) }
         }
       }
+    }
+
+    fun reloadZipTarget(moduleId: String, targetId: Long): Boolean {
+      val module =
+        ConfigCache.state.modules[moduleId]?.takeIf { it.sourceType == 1 } ?: return false
+      if (module.code.nativeLibraryRoot != null) return false
+      val target =
+        FrameworkService.zipTargets(moduleId).firstOrNull { it.id == targetId && it.hotReloadable }
+          ?: return false
+      val attempt = FrameworkService.beginHotReload(target) ?: return false
+      val service = serviceMap.getOrPut(module) { ModuleAppService(module) }
+      hotReloadExecutor.execute { service.runHotReload(target, attempt, null, null) }
+      return true
     }
 
     // Drives the same cycle as a service request, so onHotReloading can still refuse it.
@@ -663,7 +683,11 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
         message = "Module is no longer granted to this target"
         return
       }
-      binder.hotReload(loadedModule.packageName, data, delivery, callbackStub)
+      try {
+        binder.hotReload(loadedModule.packageName, data, delivery, callbackStub)
+      } finally {
+        delivery.code.preLoadedDexes.forEach { it.close() }
+      }
 
       // Bounded, because the callee runs arbitrary module code and binder has no timeout of its
       // own: without this a module that never returns from onHotReloading would leave the target

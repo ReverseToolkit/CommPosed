@@ -63,6 +63,8 @@ import org.commposed.ipc.IModuleResourceService;
  * silent success. None of them means "the value was already that": writing a value a row already
  * holds still answers true.</p>
  */
+import org.commposed.ipc.ZipModuleTarget;
+
 interface IManagerService {
     const int ZIP_STAGING = 0;
     const int ZIP_VALIDATING = 1;
@@ -821,6 +823,8 @@ interface IManagerService {
     ParcelableListSlice getZipModules();
     @nullable IModuleResourceService getZipModuleResources(String moduleId, String revision);
     boolean uninstallZipModule(String moduleId);
+    List<ZipModuleTarget> getZipModuleTargets(String moduleId);
+    boolean reloadZipModuleTarget(String moduleId, long targetId);
     long getZipModuleDataUsage(String moduleId, int userId);
     boolean clearZipModuleData(String moduleId, int userId, @nullable String hostId);
 }

@@ -1,13 +1,11 @@
 package org.commposed.manager.ui.screens.modules
 
-import org.commposed.ui.REACH_ICON_SIZE
-import org.commposed.ui.UpdatableVersion
-import org.commposed.ui.ModuleRow as SharedModuleRow
-import org.commposed.ui.ApiBadge as SharedApiBadge
+import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -23,57 +21,63 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.SettingsBackupRestore
+import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.ArrowCircleUp
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FilterList
-import androidx.compose.material.icons.rounded.Android
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.SettingsBackupRestore
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Tab
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -81,50 +85,38 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
-import org.commposed.ui.SharedAlertDialog
-import org.commposed.manager.ui.theme.LocalizedOverlay
-import android.text.format.Formatter
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.rounded.ArrowCircleUp
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SheetValue
-import androidx.compose.material3.rememberBottomSheetState
-import org.commposed.ui.store.ReleaseAsset
-import org.commposed.ui.store.RepoVersion
-import org.commposed.ui.store.StoreEntry
-import org.commposed.manager.data.repository.ModuleUpdateQueue
-import org.commposed.ui.SheetHeading
-import org.commposed.ui.sheetRowColors
-import org.commposed.ui.store.StoreChannel
-import org.commposed.ui.store.releasesOn
 import org.commposed.ipc.IManagerService
 import org.commposed.manager.R
-import org.commposed.ui.R as UiR
 import org.commposed.manager.data.model.InstalledModule
+import org.commposed.manager.data.repository.ModuleUpdateQueue
 import org.commposed.manager.di.ServiceLocator
-import org.commposed.ui.AppIcon
-import org.commposed.manager.ui.components.PackageActionSheet
-import org.commposed.ui.SnackbarTone
-import org.commposed.ui.SharedSnackbarHost
-import org.commposed.ui.show
 import org.commposed.manager.ui.components.PackageActionResult
+import org.commposed.manager.ui.components.PackageActionSheet
+import org.commposed.manager.ui.theme.LocalizedOverlay
+import org.commposed.ui.ApiBadge as SharedApiBadge
+import org.commposed.ui.AppIcon
+import org.commposed.ui.ModuleRow as SharedModuleRow
 import org.commposed.ui.PanelHeader
+import org.commposed.ui.R as UiR
+import org.commposed.ui.REACH_ICON_SIZE
 import org.commposed.ui.SearchField
+import org.commposed.ui.SharedAlertDialog
+import org.commposed.ui.SharedSnackbarHost
+import org.commposed.ui.SheetHeading
+import org.commposed.ui.SnackbarTone
+import org.commposed.ui.sheetRowColors
+import org.commposed.ui.show
+import org.commposed.ui.store.ReleaseAsset
+import org.commposed.ui.store.RepoVersion
+import org.commposed.ui.store.StoreChannel
+import org.commposed.ui.store.StoreEntry
+import org.commposed.ui.store.releasesOn
 import org.commposed.ui.theme.Mono
-import androidx.compose.material3.Surface
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 
 class ModulesViewModelFactory : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
@@ -148,9 +140,34 @@ class ModulesViewModelFactory : ViewModelProvider.Factory {
  * Each row also carries the module's **reach**: which apps it is scoped to, as icons. That is the
  * fact behind most trips into the scope editor, so showing it here saves the trip.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModulesScreen(
+    onModuleClick: (packageName: String, userId: Int) -> Unit,
+    onOpenStore: (packageName: String) -> Unit,
+) {
+    var zip by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        PrimaryTabRow(selectedTabIndex = if (zip) 1 else 0) {
+            Tab(
+                selected = !zip,
+                onClick = { zip = false },
+                text = { Text(stringResource(R.string.zip_apk_tab)) },
+            )
+            Tab(
+                selected = zip,
+                onClick = { zip = true },
+                text = { Text(stringResource(R.string.zip_tab)) },
+            )
+        }
+        Box(Modifier.weight(1f)) {
+            if (zip) ZipModulesScreen() else ApkModulesScreen(onModuleClick, onOpenStore)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ApkModulesScreen(
     onModuleClick: (packageName: String, userId: Int) -> Unit,
     onOpenStore: (packageName: String) -> Unit,
     viewModel: ModulesViewModel = viewModel(factory = ModulesViewModelFactory()),
@@ -226,12 +243,14 @@ fun ModulesScreen(
     val restoreFailed = stringResource(R.string.modules_restore_failed)
 
     val backupLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/gzip")) {
-            uri ->
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("application/gzip")
+        ) { uri ->
             if (uri != null) {
                 viewModel.backupTo(uri) { count ->
                     scope.launch {
-                        if (count != null) snackbars.show(String.format(backedUp, count), SnackbarTone.Success)
+                        if (count != null)
+                            snackbars.show(String.format(backedUp, count), SnackbarTone.Success)
                         else snackbars.show(backupFailed, SnackbarTone.Failure)
                     }
                 }
@@ -239,8 +258,9 @@ fun ModulesScreen(
         }
 
     val selectionBackupLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/gzip")) {
-            uri ->
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("application/gzip")
+        ) { uri ->
             if (uri != null) {
                 viewModel.backupSelectedTo(uri) { count ->
                     scope.launch {
@@ -334,7 +354,9 @@ fun ModulesScreen(
                                         )
                                     }
                                 },
-                                onBackup = { selectionBackupLauncher.launch("commposed-modules.bak") },
+                                onBackup = {
+                                    selectionBackupLauncher.launch("commposed-modules.bak")
+                                },
                                 onUninstall = { confirmUninstall = true },
                             )
                         }
@@ -394,61 +416,93 @@ fun ModulesScreen(
             }
 
             HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
-              // Pull to re-read the installed packages and the daemon's enabled set. A module
-              // installed or removed outside the manager is the common case, and the broadcast
-              // that catches it does not fire for every route in.
-              PullToRefreshBox(
-                isRefreshing = isLoading,
-                // Past the shared cache, which only a package broadcast drops: a pull is the
-                // gesture for the change no broadcast brought.
-                onRefresh = { viewModel.loadModules(refresh = true) },
-              ) {
-                val modules = tabs[page].modules
-                // Sections only make sense when the order is by state. Under any other sort the
-                // groups would interleave, and a header that lies about what follows it is worse
-                // than no header.
-                val sectioned = sort == ModuleSort.EnabledFirst && query.isBlank()
-
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp),
+                // Pull to re-read the installed packages and the daemon's enabled set. A module
+                // installed or removed outside the manager is the common case, and the broadcast
+                // that catches it does not fire for every route in.
+                PullToRefreshBox(
+                    isRefreshing = isLoading,
+                    // Past the shared cache, which only a package broadcast drops: a pull is the
+                    // gesture for the change no broadcast brought.
+                    onRefresh = { viewModel.loadModules(refresh = true) },
                 ) {
-                    item(key = "updates") {
-                        UpdateLine(
-                            // Counted against the modules on *this* page. A profile has its own
-                            // set of installed modules, and a count carried over from another one
-                            // offers updates for packages that are not there — the sheet would
-                            // then be empty, or worse, install into the wrong profile.
-                            updates = modules.count { it.packageName in upgradable },
-                            queue = updateQueue,
-                            onOpen = { showUpdates = true },
-                            onAcknowledge = viewModel::acknowledgeUpdates,
-                        )
-                    }
-                    if (sectioned) {
-                        val active = modules.filter { it.isEnabled }
-                        val inactive = modules.filterNot { it.isEnabled }
+                    val modules = tabs[page].modules
+                    // Sections only make sense when the order is by state. Under any other sort the
+                    // groups would interleave, and a header that lies about what follows it is
+                    // worse
+                    // than no header.
+                    val sectioned = sort == ModuleSort.EnabledFirst && query.isBlank()
 
-                        if (active.isNotEmpty()) {
-                            stickyHeader(key = "h:active") {
-                                SectionHeader(stringResource(R.string.modules_section_active), active.size)
-                            }
-                            moduleRows(active, facts, selection, upgradable, onModuleClick, onOpenStore, viewModel::toggleSelected, ::report)
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp),
+                    ) {
+                        item(key = "updates") {
+                            UpdateLine(
+                                // Counted against the modules on *this* page. A profile has its own
+                                // set of installed modules, and a count carried over from another
+                                // one
+                                // offers updates for packages that are not there — the sheet would
+                                // then be empty, or worse, install into the wrong profile.
+                                updates = modules.count { it.packageName in upgradable },
+                                queue = updateQueue,
+                                onOpen = { showUpdates = true },
+                                onAcknowledge = viewModel::acknowledgeUpdates,
+                            )
                         }
-                        if (inactive.isNotEmpty()) {
-                            stickyHeader(key = "h:inactive") {
-                                SectionHeader(
-                                    stringResource(R.string.modules_section_inactive),
-                                    inactive.size,
+                        if (sectioned) {
+                            val active = modules.filter { it.isEnabled }
+                            val inactive = modules.filterNot { it.isEnabled }
+
+                            if (active.isNotEmpty()) {
+                                stickyHeader(key = "h:active") {
+                                    SectionHeader(
+                                        stringResource(R.string.modules_section_active),
+                                        active.size,
+                                    )
+                                }
+                                moduleRows(
+                                    active,
+                                    facts,
+                                    selection,
+                                    upgradable,
+                                    onModuleClick,
+                                    onOpenStore,
+                                    viewModel::toggleSelected,
+                                    ::report,
                                 )
                             }
-                            moduleRows(inactive, facts, selection, upgradable, onModuleClick, onOpenStore, viewModel::toggleSelected, ::report)
+                            if (inactive.isNotEmpty()) {
+                                stickyHeader(key = "h:inactive") {
+                                    SectionHeader(
+                                        stringResource(R.string.modules_section_inactive),
+                                        inactive.size,
+                                    )
+                                }
+                                moduleRows(
+                                    inactive,
+                                    facts,
+                                    selection,
+                                    upgradable,
+                                    onModuleClick,
+                                    onOpenStore,
+                                    viewModel::toggleSelected,
+                                    ::report,
+                                )
+                            }
+                        } else {
+                            moduleRows(
+                                modules,
+                                facts,
+                                selection,
+                                upgradable,
+                                onModuleClick,
+                                onOpenStore,
+                                viewModel::toggleSelected,
+                                ::report,
+                            )
                         }
-                    } else {
-                        moduleRows(modules, facts, selection, upgradable, onModuleClick, onOpenStore, viewModel::toggleSelected, ::report)
                     }
                 }
-              }
             }
         }
     }
@@ -632,35 +686,35 @@ private fun ModuleFilterButton(
             }
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-LocalizedOverlay {
-
-            ModuleFilter.entries.forEach { option ->
-                DropdownMenuItem(
-                    text = { Text(stringResource(option.labelRes())) },
-                    trailingIcon = {
-                        if (option == filter) Icon(Icons.Rounded.Check, contentDescription = null)
-                    },
-                    onClick = {
-                        onFilterChange(option)
-                        menuOpen = false
-                    },
-                )
-            }
-            HorizontalDivider()
-            ModuleSort.entries.forEach { option ->
-                DropdownMenuItem(
-                    text = { Text(stringResource(option.labelRes())) },
-                    trailingIcon = {
-                        if (option == sort) Icon(Icons.Rounded.Check, contentDescription = null)
-                    },
-                    onClick = {
-                        onSortChange(option)
-                        menuOpen = false
-                    },
-                )
+            LocalizedOverlay {
+                ModuleFilter.entries.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(stringResource(option.labelRes())) },
+                        trailingIcon = {
+                            if (option == filter)
+                                Icon(Icons.Rounded.Check, contentDescription = null)
+                        },
+                        onClick = {
+                            onFilterChange(option)
+                            menuOpen = false
+                        },
+                    )
+                }
+                HorizontalDivider()
+                ModuleSort.entries.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(stringResource(option.labelRes())) },
+                        trailingIcon = {
+                            if (option == sort) Icon(Icons.Rounded.Check, contentDescription = null)
+                        },
+                        onClick = {
+                            onSortChange(option)
+                            menuOpen = false
+                        },
+                    )
+                }
             }
         }
-}
     }
 }
 
@@ -720,16 +774,16 @@ private fun ModulesHeader(
  *
  * No card and no tinted background. Three states have to be distinguishable at a glance — running,
  * off, and asking for an API the framework does not provide — and painting the whole row for each
- * would turn the list into stacked blocks of colour fighting the icons and the text. **The
- * module's own name carries the state instead**: the accent colour when it is running, muted when
- * it is off, the error colour when the framework is too old for it.
+ * would turn the list into stacked blocks of colour fighting the icons and the text. **The module's
+ * own name carries the state instead**: the accent colour when it is running, muted when it is off,
+ * the error colour when the framework is too old for it.
  *
  * The icon is left exactly as the module ships it. Wrapping it in a coloured well would make every
  * module look like it belonged to CommPosed rather than to its author.
  *
- * Two columns for the three questions the row answers: what it is (icon, and the API it needs),
- * and what it does (name and description). How it is configured — the version and the reach — is
- * laid over the second column rather than given a third, as the Box below explains.
+ * Two columns for the three questions the row answers: what it is (icon, and the API it needs), and
+ * what it does (name and description). How it is configured — the version and the reach — is laid
+ * over the second column rather than given a third, as the Box below explains.
  */
 @Composable
 private fun ModuleRow(
@@ -770,7 +824,8 @@ private fun ModuleRow(
                                 IManagerService.MODULE_LOAD_UNSUPPORTED_API ->
                                     R.string.modules_load_unsupported_api
                                 IManagerService.MODULE_LOAD_NO_APK -> R.string.modules_load_no_apk
-                                IManagerService.MODULE_LOAD_UNUSABLE -> R.string.modules_load_unusable
+                                IManagerService.MODULE_LOAD_UNUSABLE ->
+                                    R.string.modules_load_unusable
                                 else -> R.string.modules_load_unusable
                             }
                         ),
@@ -794,14 +849,16 @@ private fun ModuleRow(
         } else if (brokenSince != null) {
             {
                 Text(
-                    text = stringResource(R.string.modules_api_behind, module.apiVersion, brokenSince),
+                    text =
+                        stringResource(R.string.modules_api_behind, module.apiVersion, brokenSince),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.tertiary,
                 )
             }
         } else null
 
-    // Who this module touches, handed to the row as data — the row itself draws it bottom-right. The
+    // Who this module touches, handed to the row as data — the row itself draws it bottom-right.
+    // The
     // framework is a scope target with no launcher icon, so it rides in as the leading mark rather
     // than becoming part of a number; an empty, framework-less scope passes nothing and the row
     // reserves no band.
@@ -841,7 +898,13 @@ private fun ModuleRow(
             } else null,
         reachIcons =
             scopePreview.map { info ->
-                { AppIcon(applicationInfo = info, contentDescription = null, size = REACH_ICON_SIZE) }
+                {
+                    AppIcon(
+                        applicationInfo = info,
+                        contentDescription = null,
+                        size = REACH_ICON_SIZE,
+                    )
+                }
             },
         reachCount = (facts?.scopeCount ?: 0).coerceAtLeast(0),
     )
@@ -1124,15 +1187,15 @@ private fun UpdateLine(
 /**
  * Which of the modules that are behind to bring forward.
  *
- * Checkboxes rather than a single "update everything" button, because these are other people's
- * APKs going onto someone's phone: the reader gets to see the list and say which. Everything that
- * can be installed in one step is ticked to begin with, since that is what someone opening this
- * usually means.
+ * Checkboxes rather than a single "update everything" button, because these are other people's APKs
+ * going onto someone's phone: the reader gets to see the list and say which. Everything that can be
+ * installed in one step is ticked to begin with, since that is what someone opening this usually
+ * means.
  *
  * Modules whose updates were silenced are listed too, below the rest and unticked. They are
- * genuinely out of date, and this is the one screen where saying so is useful rather than nagging
- * — it is also the only way to find what you muted six months ago without going through the store
- * one module at a time.
+ * genuinely out of date, and this is the one screen where saying so is useful rather than nagging —
+ * it is also the only way to find what you muted six months ago without going through the store one
+ * module at a time.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1159,12 +1222,13 @@ private fun ModuleUpdatesSheet(
 
     val rows =
         remember(entries, upgradable, mutedUpgradable, channel) {
-            (upgradable + mutedUpgradable).mapNotNull { name ->
-                val entry = entries[name] ?: return@mapNotNull null
-                val release = entry.module.releasesOn(channel).firstOrNull()
-                val apks = release?.releaseAssets.orEmpty().filter { it.isApk }
-                Row(entry, release?.version, apks.singleOrNull(), name in mutedUpgradable)
-            }
+            (upgradable + mutedUpgradable)
+                .mapNotNull { name ->
+                    val entry = entries[name] ?: return@mapNotNull null
+                    val release = entry.module.releasesOn(channel).firstOrNull()
+                    val apks = release?.releaseAssets.orEmpty().filter { it.isApk }
+                    Row(entry, release?.version, apks.singleOrNull(), name in mutedUpgradable)
+                }
                 .sortedWith(compareBy({ it.muted }, { it.entry.module.title.lowercase() }))
         }
 
@@ -1248,7 +1312,9 @@ private fun ModuleUpdatesSheet(
                                     }
                                 },
                             colors = sheetRowColors,
-                        ) { Text(row.entry.module.title) }
+                        ) {
+                            Text(row.entry.module.title)
+                        }
                     }
                 }
                 Spacer(Modifier.height(12.dp))

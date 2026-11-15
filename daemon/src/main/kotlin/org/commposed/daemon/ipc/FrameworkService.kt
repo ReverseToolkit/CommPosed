@@ -63,6 +63,7 @@ object FrameworkService : IFrameworkService.Stub() {
     val pid: Int,
     @Volatile var loadedVersionCode: Long,
     @Volatile var loadedRevision: String?,
+    val installId: Long?,
     val hotReloadable: Boolean,
   ) {
     val state = AtomicInteger(HookedProcess.TARGET_STATE_UP_TO_DATE)
@@ -89,7 +90,7 @@ object FrameworkService : IFrameworkService.Stub() {
     }
 
     override fun binderDied() {
-      heartBeat.unlinkToDeath(this, 0)
+      runCatching { heartBeat.unlinkToDeath(this, 0) }
       processes.remove(key, this)
       dataOwners.forEach { ModuleDataStore.releaseOwner(it) }
       targetIds.values.forEach { hotReloadTargets.remove(it) }
@@ -109,8 +110,13 @@ object FrameworkService : IFrameworkService.Stub() {
             pid = info.key.pid,
             loadedVersionCode = module.versionCode,
             loadedRevision = module.revision,
+            installId =
+              if (module.sourceType == 1) ModuleDatabase.moduleRecord(module.packageName)?.mid
+              else null,
             // Hot reload is specified only for modules with exactly one Java entry class.
-            hotReloadable = module.code.moduleClassNames.size == 1,
+            hotReloadable =
+              module.code.moduleClassNames.size == 1 &&
+                (module.sourceType != 1 || module.code.nativeLibraryRoot == null),
           )
         id
       }
@@ -200,6 +206,11 @@ object FrameworkService : IFrameworkService.Stub() {
     }
   }
 
+  fun zipTargets(moduleId: String): List<HotReloadTarget> =
+    hotReloadTargets.values.filter {
+      it.modulePackageName == moduleId && it.loadedRevision != null
+    }
+
   fun getHotReloadTarget(targetId: Long, modulePackageName: String, userId: Int): HotReloadTarget? =
     hotReloadTargets[targetId]?.takeIf {
       it.modulePackageName == modulePackageName && addressableBy(it, userId)
@@ -272,13 +283,22 @@ object FrameworkService : IFrameworkService.Stub() {
         return true
       }
     }
-    return super.onTransact(code, data, reply, flags)
+    ownedDelivery.set(mutableListOf())
+    return try {
+      super.onTransact(code, data, reply, flags)
+    } finally {
+      ownedDelivery.get()?.forEach { code ->
+        code.preLoadedDexes.forEach { runCatching { it.close() } }
+      }
+      ownedDelivery.remove()
+    }
   }
 
   fun registerHeartBeat(uid: Int, pid: Int, processName: String, heartBeat: IBinder): Boolean {
     return runCatching {
-        ProcessInfo(ProcessKey(uid, pid), processName, heartBeat)
-        true
+        val key = ProcessKey(uid, pid)
+        val info = ProcessInfo(key, processName, heartBeat)
+        processes[key] === info
       }
       .getOrDefault(false)
   }
@@ -337,9 +357,12 @@ object FrameworkService : IFrameworkService.Stub() {
     targets: Set<String>,
   ): LoadedModule? {
     if (!isGranted(info, module.packageName, targets)) return null
-    if (module.sourceType == 0) return module
     val record = ModuleDatabase.moduleRecord(module.packageName) ?: return null
-    if (record.revision != module.revision || !isGranted(info, module.packageName, targets))
+    if (
+      record.source != module.sourceType ||
+        record.revision != module.revision ||
+        !isGranted(info, module.packageName, targets)
+    )
       return null
     val userId = info.key.uid / PER_USER_RANGE
     val serial =
@@ -362,36 +385,49 @@ object FrameworkService : IFrameworkService.Stub() {
       apkPath = module.apkPath
       applicationInfo = module.applicationInfo
       service = module.service
-      code = module.code
-      resourceService = ModuleResourceService(packageName, revision!!, authenticate)
-      dataService =
-        ModuleDataService(
-          packageName,
-          record.mid,
-          user,
-          targets.singleOrNull(),
-          ModuleDatabase.dataEpoch(record.mid, user),
-          owner,
-          authenticate,
-        ) {
-          isGranted(info, module.packageName, targets) &&
-            (userId == 0 ||
-              userManager?.getRealUsers()?.any { it.id == userId && it.serialNumber == serial } ==
-                true)
-        }
+      code = ConfigCache.copyCode(module).also { ownedDelivery.get()?.add(it) }
+      if (sourceType == 1) {
+        resourceService = ModuleResourceService(packageName, revision!!, authenticate)
+        dataService =
+          ModuleDataService(
+            packageName,
+            record.mid,
+            user,
+            targets.singleOrNull(),
+            ModuleDatabase.dataEpoch(record.mid, user),
+            owner,
+            authenticate,
+          ) {
+            isGranted(info, module.packageName, targets) &&
+              (userId == 0 ||
+                userManager?.getRealUsers()?.any { it.id == userId && it.serialNumber == serial } ==
+                  true)
+          }
+      }
     }
   }
 
   fun prepareHotReload(target: HotReloadTarget, module: LoadedModule): LoadedModule? {
     val info = processes[ProcessKey(target.uid, target.pid)] ?: return null
+    if (
+      target.installId != null &&
+        target.installId != ModuleDatabase.moduleRecord(module.packageName)?.mid
+    )
+      return null
     return prepareDelivery(info, module, targetPackages(info))
   }
+
+  private val ownedDelivery = ThreadLocal<MutableList<org.commposed.ipc.ModuleCode>>()
 
   override fun getModules(): List<LoadedModule> {
     val info = ensureRegistered()
     val targets = targetPackages(info)
     return getAllModules()
-      .mapNotNull { prepareDelivery(info, it, targets) }
+      .mapNotNull { module ->
+        runCatching { prepareDelivery(info, module, targets) }
+          .onFailure { Log.e(TAG, "Cannot deliver ${module.packageName}", it) }
+          .getOrNull()
+      }
       .also { recordHotReloadTargets(info, it) }
   }
 

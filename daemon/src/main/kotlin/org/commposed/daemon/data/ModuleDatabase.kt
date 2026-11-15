@@ -207,7 +207,7 @@ object ModuleDatabase {
         ContentValues().apply {
           put("module_id", manifest.id)
           put("revision", manifest.revision)
-          put("manifest", gson.toJson(manifest))
+          put("manifest", gson.toJson(manifest.copy(resources = emptyList())))
           put("archive_path", version.path)
           put("native_root", version.nativeRoot)
           put("created_at", version.createdAt)
@@ -312,6 +312,14 @@ object ModuleDatabase {
 
   fun dataEpoch(mid: Long, user: String): String {
     val db = dbHelper.writableDatabase
+    db
+      .rawQuery(
+        "SELECT epoch FROM module_data_epochs WHERE mid=? AND user_identity=?",
+        arrayOf(mid.toString(), user),
+      )
+      .use {
+        if (it.moveToFirst()) return it.getString(0)
+      }
     db.insertWithOnConflict(
       "module_data_epochs",
       null,

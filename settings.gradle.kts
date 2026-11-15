@@ -21,6 +21,7 @@ rootProject.name = "CommPosed"
 include(
     ":daemon",
     ":module-api",
+    ":examples:zip-module",
     ":dex2oat",
     ":external:axml",
     ":external:apache",

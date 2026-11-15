@@ -98,7 +98,7 @@ object ManagerService : IManagerService.Stub() {
       }
         .onFailure {
           Log.e(TAG, "ManagerGuard initialization failed", it)
-          ManagerService.guard = null
+          if (ManagerService.guard === this) ManagerService.guard = null
         }
     }
 
@@ -107,7 +107,7 @@ object ManagerService : IManagerService.Stub() {
         binder.unlinkToDeath(this, 0)
         activityManager?.unbindService(connection)
       }
-      ManagerService.guard = null
+      if (ManagerService.guard === this) ManagerService.guard = null
     }
   }
 
@@ -669,6 +669,33 @@ object ManagerService : IManagerService.Stub() {
       guard === manager && getCallingUid() == manager.uid && getCallingPid() == manager.pid
     }
   }
+
+  override fun getZipModuleTargets(moduleId: String) =
+    FrameworkService.zipTargets(moduleId).map { target ->
+      val record = ModuleDatabase.moduleRecord(moduleId)
+      val installed = record?.revision
+      org.commposed.ipc.ZipModuleTarget().apply {
+        targetId = target.id
+        processName = target.processName
+        uid = target.uid
+        pid = target.pid
+        loadedRevision = target.loadedRevision
+        state =
+          target.state.get().let {
+            if (
+              it == io.github.libxposed.service.HookedProcess.TARGET_STATE_UP_TO_DATE &&
+                (installed != loadedRevision || record.mid != target.installId)
+            )
+              io.github.libxposed.service.HookedProcess.TARGET_STATE_STALE
+            else it
+          }
+        hotReloadable =
+          target.hotReloadable && ModuleDatabase.zipModule(moduleId)?.nativeRoot == null
+      }
+    }
+
+  override fun reloadZipModuleTarget(moduleId: String, targetId: Long) =
+    ModuleAppService.reloadZipTarget(moduleId, targetId)
 
   override fun uninstallZipModule(moduleId: String) =
     org.commposed.daemon.data.ZipModuleInstaller.uninstall(moduleId)

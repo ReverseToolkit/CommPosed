@@ -1,31 +1,13 @@
 package org.commposed.manager.ui.screens.modules
 
-import org.commposed.manager.ui.screens.modules.ScopeViewModel.Companion.SYSTEM_FRAMEWORK_PACKAGE
-import androidx.compose.foundation.interaction.DragInteraction
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.DoneAll
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.rounded.RemoveDone
-import androidx.compose.material.icons.rounded.SettingsBackupRestore
-import androidx.compose.material.icons.rounded.SaveAlt
-import androidx.compose.material.icons.rounded.SwapVert
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SheetValue
-import androidx.compose.material3.rememberBottomSheetState
-import androidx.compose.ui.graphics.vector.ImageVector
-import org.commposed.ui.ChoiceRow
-import org.commposed.ui.SheetAction
-import org.commposed.ui.SheetHeading
-import org.commposed.ui.ToggleRow
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -39,39 +21,50 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.border
-import org.commposed.ui.contextClickable
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Launch
-import androidx.compose.material.icons.rounded.Checklist
-import androidx.compose.material.icons.rounded.FilterList
-import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Sort
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.RemoveDone
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SettingsBackupRestore
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -82,6 +75,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -99,19 +93,25 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
-import org.commposed.ui.SharedAlertDialog
-import org.commposed.manager.ui.theme.LocalizedOverlay
 import org.commposed.manager.R
 import org.commposed.manager.data.model.AppInfo
 import org.commposed.manager.di.ServiceLocator
-import org.commposed.ui.AppIcon
-import org.commposed.ui.SnackbarTone
-import org.commposed.ui.SharedSnackbarHost
-import org.commposed.ui.show
 import org.commposed.manager.ui.components.PackageActionResult
 import org.commposed.manager.ui.components.PackageActionSheet
-import org.commposed.ui.SearchField
+import org.commposed.manager.ui.screens.modules.ScopeViewModel.Companion.SYSTEM_FRAMEWORK_PACKAGE
+import org.commposed.manager.ui.theme.LocalizedOverlay
+import org.commposed.ui.AppIcon
+import org.commposed.ui.ChoiceRow
 import org.commposed.ui.ScrollingLabel
+import org.commposed.ui.SearchField
+import org.commposed.ui.SharedAlertDialog
+import org.commposed.ui.SharedSnackbarHost
+import org.commposed.ui.SheetAction
+import org.commposed.ui.SheetHeading
+import org.commposed.ui.SnackbarTone
+import org.commposed.ui.ToggleRow
+import org.commposed.ui.contextClickable
+import org.commposed.ui.show
 import org.commposed.ui.theme.Mono
 
 class ScopeViewModelFactory(private val packageName: String, private val userId: Int) :
@@ -134,9 +134,9 @@ class ScopeViewModelFactory(private val packageName: String, private val userId:
  *
  * The screen's shape follows from one fact: **a scope is written whole, never incrementally.** The
  * daemon deletes every scope row of the module, writes the new set and rebuilds its configuration,
- * so sending that on each tap would mean ten rewrites to tick ten apps. Edits are therefore a
- * draft the user builds up, and applying is a deliberate act with its size stated — *3 to add, 1
- * to remove*.
+ * so sending that on each tap would mean ten rewrites to tick ten apps. Edits are therefore a draft
+ * the user builds up, and applying is a deliberate act with its size stated — *3 to add, 1 to
+ * remove*.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -301,6 +301,7 @@ fun ScopeScreen(
                     // list it acts on.
                     Switch(
                         checked = state.isEnabled,
+                        enabled = state.supported || state.isEnabled,
                         onCheckedChange = { enable ->
                             haptics.performHapticFeedback(
                                 if (enable) HapticFeedbackType.ToggleOn
@@ -450,7 +451,7 @@ fun ScopeScreen(
                         // that and made the declared scope all or nothing: a module naming three
                         // apps could be given all three from the selection menu or none, and one
                         // of them never, with no way to drop one afterwards either.
-                        enabled = !app.isImplicitInScope,
+                        enabled = state.supported && !app.isImplicitInScope,
                         origin =
                             when {
                                 app.isImplicitInScope -> ScopeOrigin.Derived
@@ -599,9 +600,9 @@ private fun ScopeSelectMenu(
     hasRecommended: Boolean,
     includeNewApps: Boolean,
     /**
-     * Whether the device has more than one user — the only case where the switch needs to say
-     * whose apps it means. On a single-user device that distinction is one the reader cannot act
-     * on, so the shorter sentence stays, as the framework row above does.
+     * Whether the device has more than one user — the only case where the switch needs to say whose
+     * apps it means. On a single-user device that distinction is one the reader cannot act on, so
+     * the shorter sentence stays, as the framework row above does.
      */
     multipleUsers: Boolean,
     onUseRecommended: () -> Unit,
@@ -855,7 +856,6 @@ private fun ScopeSheet(
     }
 }
 
-
 /**
  * Why the list is empty, which the list itself can never say.
  *
@@ -953,8 +953,8 @@ private fun AppRow(
      * A sentence under the package name, for a row whose behaviour a label cannot carry.
      *
      * One slot rather than one flag per case: the two rows that have something to explain — the
-     * framework, and a legacy module's own app — are never the same row, and a boolean apiece
-     * would grow with every one that follows.
+     * framework, and a legacy module's own app — are never the same row, and a boolean apiece would
+     * grow with every one that follows.
      */
     note: Int?,
     onToggle: (Boolean) -> Unit,
@@ -1015,11 +1015,10 @@ private fun AppRow(
             }
         },
         trailingContent = { Checkbox(checked = app.isSelectedInScope, onCheckedChange = null) },
-        colors =
-            ListItemDefaults.colors(
-                containerColor = Color.Transparent
-            ),
-    ) { Text(app.appName) }
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    ) {
+        Text(app.appName)
+    }
     if (menuOpen) {
         PackageActionSheet(
             packageName = app.packageName,

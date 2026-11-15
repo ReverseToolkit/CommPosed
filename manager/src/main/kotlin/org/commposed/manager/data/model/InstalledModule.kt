@@ -20,20 +20,7 @@ data class InstalledModule(
     val isEnabled: Boolean,
     val applicationInfo: ApplicationInfo, // The row's icon is rasterised from this.
 ) {
-    /**
-     * The API version this module *is*, as opposed to the one it asks for.
-     *
-     * `module.prop` carries two different numbers: `minApiVersion`, the author's stated floor, and
-     * `targetApiVersion`, what the module was built against. Of the two, only the second decides
-     * anything. The daemon's `FileSystem.loadModule` tries `targetApiVersion` first — 101 or above
-     * loads as modern — then falls back to an `assets/xposed_init`, which makes it legacy, and
-     * refuses a module that declares exactly 100 with no such entry. `minApiVersion` is read
-     * nowhere in the daemon or the framework, so showing it as "API n" would report a number
-     * nothing acts on.
-     *
-     * Legacy modules keep their own number, because there is no target on that scale — it comes
-     * from the `xposedminversion` manifest entry and is all they have.
-     */
+    /** Build API for modern modules; legacy metadata is retained for diagnostics only. */
     val apiVersion: Int =
         when {
             isLegacy -> minVersion

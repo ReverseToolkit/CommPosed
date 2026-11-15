@@ -165,6 +165,19 @@ object ModuleDataStore {
     return result(data = data)
   }
 
+  // Charge at least one block per blob so empty files cannot bypass disk/inode budgets.
+  private fun storageBytes(root: Path): Long =
+    if (!Files.exists(root)) 0L
+    else
+      Files.walk(root).use { paths ->
+        paths
+          .filter { Files.isRegularFile(it) }
+          .mapToLong {
+            maxOf(4096L, ((Files.size(it) + 4095) / 4096) * 4096)
+          }
+          .sum()
+      }
+
   internal fun beginWrite(
     owner: String,
     moduleId: String,
@@ -182,6 +195,12 @@ object ModuleDataStore {
       fail(ModuleFileStatus.BUSY)
     if ((ModuleDatabase.dataFile(ns, path)?.version ?: "") != expected)
       fail(ModuleFileStatus.CONFLICT)
+    val userRoot = FileSystem.moduleDataPath.resolve(moduleId).resolve(ns.user)
+    if (
+      storageBytes(userRoot) > USER_QUOTA - 4096 ||
+        storageBytes(FileSystem.moduleDataPath) > GLOBAL_QUOTA - 4096
+    )
+      fail(ModuleFileStatus.QUOTA_EXCEEDED)
     val directory = namespaceRoot(moduleId, ns).resolve("staging")
     ZipModuleInstaller.privateDirectory(directory)
     val file = Files.createTempFile(directory, "write-", ".tmp")
@@ -201,9 +220,12 @@ object ModuleDataStore {
     if (offset != lease.size || data.size !in 1..65536) fail(ModuleFileStatus.INVALID_RANGE)
     if (lease.size > ZipModuleArchive.MAX_FILE - data.size) fail(ModuleFileStatus.QUOTA_EXCEEDED)
     val userRoot = FileSystem.moduleDataPath.resolve(lease.moduleId).resolve(lease.namespace.user)
+    val oldCost = maxOf(4096L, ((lease.size + 4095) / 4096) * 4096)
+    val newCost = maxOf(4096L, ((lease.size + data.size + 4095) / 4096) * 4096)
+    val extra = newCost - oldCost
     if (
-      ZipModuleInstaller.treeBytes(userRoot) > USER_QUOTA - data.size ||
-        ZipModuleInstaller.treeBytes(FileSystem.moduleDataPath) > GLOBAL_QUOTA - data.size
+      storageBytes(userRoot) > USER_QUOTA - extra ||
+        storageBytes(FileSystem.moduleDataPath) > GLOBAL_QUOTA - extra
     )
       fail(ModuleFileStatus.QUOTA_EXCEEDED)
     RandomAccessFile(lease.blob.toFile(), "rw").use {
@@ -355,7 +377,7 @@ object ModuleDataStore {
         Files.list(root).use { users ->
           users
             .filter { it.fileName.toString().startsWith("$userId-") }
-            .mapToLong { ZipModuleInstaller.treeBytes(it) }
+            .mapToLong { storageBytes(it) }
             .sum()
         }
     }

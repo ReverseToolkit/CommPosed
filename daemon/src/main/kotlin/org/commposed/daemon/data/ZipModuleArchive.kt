@@ -283,7 +283,10 @@ object ZipModuleArchive {
         ?.toList() ?: emptyList()
     requireArchive(required("formatVersion") == "1", "Unsupported ZIP module format")
     val id = required("id")
-    requireArchive(moduleIdPattern.matches(id) && id != "lspd", "Invalid module id")
+    requireArchive(
+      moduleIdPattern.matches(id) && id.toByteArray(Charsets.UTF_8).size <= 255 && id != "lspd",
+      "Invalid module id",
+    )
     requireArchive(props.getProperty("api") != "legacy", "Legacy API unsupported")
     val code = required("versionCode").toLongOrNull() ?: throw IOException("Invalid versionCode")
     val min = required("minApiVersion").toIntOrNull() ?: throw IOException("Invalid minApiVersion")

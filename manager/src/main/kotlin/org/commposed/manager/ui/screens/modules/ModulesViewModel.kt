@@ -1,16 +1,16 @@
 package org.commposed.manager.ui.screens.modules
 
-import android.os.SystemClock
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -19,18 +19,18 @@ import kotlinx.coroutines.withContext
 import org.commposed.ipc.DeviceUser
 import org.commposed.ipc.ScopeEntry
 import org.commposed.manager.data.model.InstalledModule
-import org.commposed.ui.REACH_PREVIEW_LIMIT
-import org.commposed.ui.module.PER_USER_RANGE
-import org.commposed.manager.data.repository.ModuleRepository
-import org.commposed.ui.store.StoreEntry
-import org.commposed.manager.data.repository.ModuleUpdateQueue
 import org.commposed.manager.data.model.XposedApi
 import org.commposed.manager.data.model.versionCodeCompat
+import org.commposed.manager.data.repository.ModuleRepository
+import org.commposed.manager.data.repository.ModuleUpdateQueue
 import org.commposed.manager.di.ServiceLocator
 import org.commposed.manager.ipc.DaemonClient
 import org.commposed.manager.logE
 import org.commposed.manager.logI
 import org.commposed.manager.logW
+import org.commposed.ui.REACH_PREVIEW_LIMIT
+import org.commposed.ui.module.PER_USER_RANGE
+import org.commposed.ui.store.StoreEntry
 
 /** One tab: a user, and the modules installed for them. */
 data class UserModulesState(val user: DeviceUser, val modules: List<InstalledModule>)
@@ -78,8 +78,8 @@ data class ModuleFacts(
      * The first few apps in the module's scope, for the row's preview.
      *
      * A count tells you the *size* of a scope; the icons tell you the scope. "5 apps" answers a
-     * question nobody asked, where three recognisable icons answer "does this touch anything I
-     * care about" at a glance.
+     * question nobody asked, where three recognisable icons answer "does this touch anything I care
+     * about" at a glance.
      */
     val scopePreview: List<android.content.pm.ApplicationInfo> = emptyList(),
     /** Whether the module hooks the system framework, which has no icon of its own to show. */
@@ -94,7 +94,9 @@ enum class ModuleSort {
     WidestScope,
 }
 
-/** The framework itself, which the daemon names in a scope like any package but which is not one. */
+/**
+ * The framework itself, which the daemon names in a scope like any package but which is not one.
+ */
 private const val SYSTEM_FRAMEWORK = "system"
 
 class ModulesViewModel(
@@ -141,10 +143,10 @@ class ModulesViewModel(
      * Per module *per user*, not per package. Filled in after the list appears, so it never delays
      * first paint.
      *
-     * A module installed in both the owner's space and a private space is two rows with two
-     * scopes. Keying by package alone would hand the second row the first one's facts, and
-     * filtering the scope by user cannot repair that on its own — the entry being filtered would
-     * already belong to the wrong copy of the module.
+     * A module installed in both the owner's space and a private space is two rows with two scopes.
+     * Keying by package alone would hand the second row the first one's facts, and filtering the
+     * scope by user cannot repair that on its own — the entry being filtered would already belong
+     * to the wrong copy of the module.
      */
     private val _facts = MutableStateFlow<Map<ModuleKey, ModuleFacts>>(emptyMap())
     val facts: StateFlow<Map<ModuleKey, ModuleFacts>> = _facts.asStateFlow()
@@ -332,6 +334,18 @@ class ModulesViewModel(
             var failed = 0
             var already = 0
             targets.forEach { key ->
+                if (
+                    enable &&
+                        _discovered.value
+                            .flatMap { it.modules }
+                            .any {
+                                it.packageName == key.packageName &&
+                                    (it.isLegacy || it.apiVersion < 101)
+                            }
+                ) {
+                    failed++
+                    return@forEach
+                }
                 if ((key.packageName in current) == enable) {
                     already++
                     return@forEach
@@ -436,53 +450,64 @@ class ModulesViewModel(
             // once here and split per user below — the loop runs over every copy of every module,
             // because each row needs its own answer.
             val scopeCache = mutableMapOf<String, List<ScopeEntry>?>()
-            tabs.flatMap { it.modules }.forEach { module ->
-                val scope =
-                    scopeCache.getOrPut(module.packageName) {
-                        daemonClient.getModuleScope(module.packageName).getOrNull()
-                    }
-                // A module is almost always in its own scope, and its icon is already the row's
-                // leading image — counting or showing it again says nothing.
-                //
-                // Only this user's targets. A module installed in two profiles has one scope list
-                // covering both, so an unfiltered row would show the other profile's apps too —
-                // visibly, as the same app icon twice.
-                val targets =
-                    scope?.filter {
+            tabs
+                .flatMap { it.modules }
+                .forEach { module ->
+                    val scope =
+                        scopeCache.getOrPut(module.packageName) {
+                            daemonClient.getModuleScope(module.packageName).getOrNull()
+                        }
+                    // A module is almost always in its own scope, and its icon is already the row's
+                    // leading image — counting or showing it again says nothing.
+                    //
+                    // Only this user's targets. A module installed in two profiles has one scope
+                    // list
+                    // covering both, so an unfiltered row would show the other profile's apps too —
+                    // visibly, as the same app icon twice.
+                    val targets = scope?.filter {
                         it.packageName != module.packageName && it.userId == module.userId
                     }
-                val framework = targets?.any { it.packageName == SYSTEM_FRAMEWORK } == true
-                val apps = targets?.filter { it.packageName != SYSTEM_FRAMEWORK }.orEmpty()
+                    val framework = targets?.any { it.packageName == SYSTEM_FRAMEWORK } == true
+                    val apps = targets?.filter { it.packageName != SYSTEM_FRAMEWORK }.orEmpty()
 
-                collected[ModuleKey(module.packageName, module.userId)] =
-                    ModuleFacts(
-                        // Counts what the row actually depicts, from the same list the icons come
-                        // from. Counting raw scope rows instead would have a module scoped to
-                        // itself and the framework claim "2 apps" while showing neither.
-                        scopeCount = if (targets == null) -1 else apps.size,
-                        // The *minimum*, deliberately: it is the author's stated floor, and this
-                        // is the only place it is honoured at all. The daemon picks its loading
-                        // strategy from `targetApiVersion` alone, so a module saying it needs 102
-                        // on a framework implementing 101 is loaded anyway — and its author has
-                        // said not to expect it to work.
-                        incompatible = api > 0 && module.minVersion > api,
-                        // Judged on what the module was built against, not on the floor it asks
-                        // for: a module declaring min 100 and target 101 is a 101 module, and
-                        // judging by the floor would warn it about a break it is on the far side
-                        // of.
-                        apiBrokenSince =
-                            if (api <= 0) null
-                            else XposedApi.brokenSince(module.apiVersion, api),
-                        loadFailure = loadFailures[module.packageName],
-                        scopeFramework = framework,
-                        scopePreview =
-                            apps
-                                .asSequence()
-                                .mapNotNull { byPackage[it.packageName to it.userId]?.applicationInfo }
-                                .take(REACH_PREVIEW_LIMIT)
-                                .toList(),
-                    )
-            }
+                    collected[ModuleKey(module.packageName, module.userId)] =
+                        ModuleFacts(
+                            // Counts what the row actually depicts, from the same list the icons
+                            // come
+                            // from. Counting raw scope rows instead would have a module scoped to
+                            // itself and the framework claim "2 apps" while showing neither.
+                            scopeCount = if (targets == null) -1 else apps.size,
+                            // The *minimum*, deliberately: it is the author's stated floor, and
+                            // this
+                            // is the only place it is honoured at all. The daemon picks its loading
+                            // strategy from `targetApiVersion` alone, so a module saying it needs
+                            // 102
+                            // on a framework implementing 101 is loaded anyway — and its author has
+                            // said not to expect it to work.
+                            incompatible =
+                                module.isLegacy ||
+                                    module.apiVersion < 101 ||
+                                    (api > 0 && module.minVersion > api),
+                            // Judged on what the module was built against, not on the floor it asks
+                            // for: a module declaring min 100 and target 101 is a 101 module, and
+                            // judging by the floor would warn it about a break it is on the far
+                            // side
+                            // of.
+                            apiBrokenSince =
+                                if (api <= 0) null
+                                else XposedApi.brokenSince(module.apiVersion, api),
+                            loadFailure = loadFailures[module.packageName],
+                            scopeFramework = framework,
+                            scopePreview =
+                                apps
+                                    .asSequence()
+                                    .mapNotNull {
+                                        byPackage[it.packageName to it.userId]?.applicationInfo
+                                    }
+                                    .take(REACH_PREVIEW_LIMIT)
+                                    .toList(),
+                        )
+                }
             // Published once, when every row's answer is in. Handing out a map per module copies
             // the whole thing again for each one, and every copy is a new map to the list, so the
             // rows all recompose for one row's worth of news.
@@ -513,34 +538,33 @@ class ModulesViewModel(
         // newly installed or updated one is actually opened.
         val detection = ServiceLocator.moduleDetection
         val startedAt = SystemClock.elapsedRealtime()
-        val allModules =
-            packages.mapNotNull { pkg ->
-                val appInfo = pkg.applicationInfo ?: return@mapNotNull null
-                val manifest =
-                    detection.inspect(
-                        appInfo,
-                        packageManager,
-                        pkg.versionCodeCompat,
-                        pkg.lastUpdateTime,
-                    )
-                if (!manifest.isModule) return@mapNotNull null
-
-                InstalledModule(
-                    packageName = pkg.packageName,
-                    userId = appInfo.uid / PER_USER_RANGE,
-                    appName = appInfo.loadLabel(packageManager).toString(),
-                    versionName = pkg.versionName ?: "",
-                    versionCode = pkg.versionCodeCompat,
-                    description = manifest.description,
-                    minVersion = manifest.minApiVersion,
-                    targetVersion = manifest.targetApiVersion,
-                    isLegacy = manifest.isLegacy,
-                    declaresApiVersion = manifest.declaresApiVersion,
-                    lastUpdateTime = pkg.lastUpdateTime,
-                    isEnabled = false, // merged in from the repository above
-                    applicationInfo = appInfo,
+        val allModules = packages.mapNotNull { pkg ->
+            val appInfo = pkg.applicationInfo ?: return@mapNotNull null
+            val manifest =
+                detection.inspect(
+                    appInfo,
+                    packageManager,
+                    pkg.versionCodeCompat,
+                    pkg.lastUpdateTime,
                 )
-            }
+            if (!manifest.isModule) return@mapNotNull null
+
+            InstalledModule(
+                packageName = pkg.packageName,
+                userId = appInfo.uid / PER_USER_RANGE,
+                appName = appInfo.loadLabel(packageManager).toString(),
+                versionName = pkg.versionName ?: "",
+                versionCode = pkg.versionCodeCompat,
+                description = manifest.description,
+                minVersion = manifest.minApiVersion,
+                targetVersion = manifest.targetApiVersion,
+                isLegacy = manifest.isLegacy,
+                declaresApiVersion = manifest.declaresApiVersion,
+                lastUpdateTime = pkg.lastUpdateTime,
+                isEnabled = false, // merged in from the repository above
+                applicationInfo = appInfo,
+            )
+        }
 
         // Not on a failed scan: `flush` keeps only the keys whose package is in the set handed
         // to it, so flushing the empty set writes an empty cache and makes the next good scan
@@ -552,19 +576,16 @@ class ModulesViewModel(
         logI(
             "modules: scanned ${packages.size} packages in " +
                 "${SystemClock.elapsedRealtime() - startedAt}ms, " +
-                "opened ${detection.inspectedThisRun}",
+                "opened ${detection.inspectedThisRun}"
         )
 
-        val perUser =
-            users.map { user ->
-                UserModulesState(
-                    user = user,
-                    modules =
-                        allModules
-                            .filter { it.userId == user.id }
-                            .sortedBy { it.appName.lowercase() },
-                )
-            }
+        val perUser = users.map { user ->
+            UserModulesState(
+                user = user,
+                modules =
+                    allModules.filter { it.userId == user.id }.sortedBy { it.appName.lowercase() },
+            )
+        }
 
         // A profile with no modules in it is not a tab worth having: a private space that has never
         // had one adds a second tab to a screen that otherwise has none, and the tab bar then

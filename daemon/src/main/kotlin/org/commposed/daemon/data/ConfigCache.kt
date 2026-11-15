@@ -447,6 +447,7 @@ object ConfigCache {
       // is a decision about what was loaded when the rebuild started.
       synchronized(this) {
         if (serial != configSerial.get()) {
+          newModules.values.filter { it !== oldState.modules[it.packageName] }.forEach(::closeCode)
           cacheUpdateChannel.trySend(Unit)
           return
         }
@@ -455,13 +456,14 @@ object ConfigCache {
         // belong to become visible together. Between the two assignments a reader could see the new
         // static scopes against the old module set.
         staticScopes = newStaticScopes
+        oldState.modules.values.filter { it !== newModules[it.packageName] }.forEach(::closeCode)
       }
 
       Log.d(TAG, "Cache Update Complete. Map Swap successful.")
 
       // Targets are removed only after the module set has been published.
       (oldState.modules.keys - newModules.keys).forEach {
-        FrameworkService.forgetHotReloadTargets(it)
+        if (oldState.modules[it]?.sourceType == 0) FrameworkService.forgetHotReloadTargets(it)
       }
       FrameworkService.backfillLoadedVersions()
 
@@ -477,6 +479,25 @@ object ConfigCache {
       // }
     }
   }
+
+  private fun closeCode(module: LoadedModule) {
+    module.code.preLoadedDexes.forEach { runCatching { it.close() } }
+  }
+
+  /** Duplicate descriptors while cache retirement is excluded; callers own the returned code. */
+  fun copyCode(module: LoadedModule): org.commposed.ipc.ModuleCode =
+    synchronized(this) {
+      val parcel = android.os.Parcel.obtain()
+      try {
+        module.code.writeToParcel(parcel, 0)
+        parcel.setDataPosition(0)
+        org.commposed.ipc.ModuleCode.CREATOR.createFromParcel(parcel)
+      } finally {
+        parcel.recycle()
+        // Early system_server loads have no cache owner.
+        if (!state.isCacheReady && state.modules[module.packageName] !== module) closeCode(module)
+      }
+    }
 
   fun getModulesForProcess(processName: String, uid: Int): List<LoadedModule> {
     ensureCacheReady()

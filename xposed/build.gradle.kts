@@ -40,6 +40,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     api(projects.moduleApi)
     implementation(projects.external.axml)
     implementation(projects.hiddenapi.bridge)

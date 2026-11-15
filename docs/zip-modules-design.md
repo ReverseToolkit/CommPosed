@@ -1,6 +1,6 @@
 # CommPosed ZIP 模块设计草案
 
-状态：设计阶段，尚未修改运行时代码。本文中的新增类型、接口和目录均为提案。
+状态：主体实现已落地，设计中的类型名可按职责对应。实际入口、构建和未完成的真机验收见 [实现与验证](zip-modules-implementation.md)。
 
 接口、任务状态、数据库迁移和实现风格的进一步约束见 [ZIP 模块接口与生命周期细化](zip-modules-protocol.md)。持久数据与实施验收以 [模块数据存储](module-storage-design.md) 为准。
 

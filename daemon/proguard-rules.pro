@@ -53,3 +53,8 @@
 # NoClassDefFoundError on older platforms (issue #925). Pinning stops R8 from inlining or merging
 # the holder back into SystemServerService; renaming it is still fine.
 -keep,allowobfuscation class org.commposed.daemon.ipc.ServiceRegistrationWatcher { *; }
+
+# Persisted ZIP task and revision metadata must survive R8 and upgrades with stable JSON keys.
+-keep class org.commposed.daemon.data.ZipModuleArchive$* { *; }
+-keep class org.commposed.daemon.data.ZipModuleInstaller$Task { *; }
+-keep class org.commposed.daemon.data.ModuleDatabase$ModuleRecord { *; }

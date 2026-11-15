@@ -334,7 +334,7 @@ object FileSystem {
       val entry = zip.getEntry("META-INF/xposed/module.prop") ?: return@use false
       val properties = Properties().apply { zip.getInputStream(entry).use { load(it) } }
       val minimum = leadingInt(properties.getProperty("minApiVersion"))
-      minimum in 101..102 &&
+      minimum in 0..102 &&
         leadingInt(properties.getProperty("targetApiVersion")) >= minimum &&
         zip.getEntry("META-INF/xposed/java_init.list") != null
     }
@@ -380,7 +380,8 @@ object FileSystem {
         exceptionPassthrough =
           props.getProperty("exceptionMode")?.trim().equals("passthrough", true)
 
-        if (targetApi < 101) return ModuleLoad.UnsupportedApi
+        if (targetApi < 101 || leadingInt(props.getProperty("minApiVersion")) > 102)
+          return ModuleLoad.UnsupportedApi
 
         // Helper to read the list files
         fun readList(name: String, dest: MutableList<String>) {

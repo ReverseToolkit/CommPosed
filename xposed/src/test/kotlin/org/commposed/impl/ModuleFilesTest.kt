@@ -1,0 +1,81 @@
+package org.commposed.impl
+
+import java.io.IOException
+import org.junit.Assert.*
+import org.junit.Test
+
+class ModuleFilesTest {
+    @Test
+    fun streamsHaveIndependentPositionsAndDoNotReadUntilNeeded() {
+        var calls = 0
+        val bytes = ByteArray(180000) { (it % 251).toByte() }
+        fun open() =
+            ChunkInput(
+                bytes.size.toLong(),
+                { offset, length ->
+                    calls++
+                    assertTrue(length <= 65536)
+                    bytes.copyOfRange(offset.toInt(), offset.toInt() + length)
+                },
+            )
+        val first = open()
+        val second = open()
+        assertEquals(0, calls)
+        assertEquals(70000L, first.skip(70000))
+        assertEquals(0, calls)
+        assertEquals(bytes[70000].toInt() and 255, first.read())
+        assertEquals(bytes[0].toInt() and 255, second.read())
+        val tail = first.readBytes()
+        assertArrayEquals(bytes.copyOfRange(70001, bytes.size), tail)
+        first.close()
+        second.close()
+        assertThrows(IOException::class.java) { first.read() }
+    }
+
+    @Test
+    fun eofAndCloseReleaseLeaseOnlyOnce() {
+        var released = 0
+        val input = ChunkInput(1, { _, _ -> byteArrayOf(7) }, { released++ })
+        assertEquals(7, input.read())
+        assertEquals(-1, input.read())
+        assertEquals(-1, input.read())
+        input.close()
+        input.close()
+        assertEquals(1, released)
+    }
+
+    @Test
+    fun readFailureIsNotReportedAsEofAndCloseStillReleases() {
+        var released = 0
+        val failed = ChunkInput(5, { _, _ -> throw IOException("disconnected") }, { released++ })
+        assertThrows(IOException::class.java) { failed.read() }
+        failed.close()
+        assertEquals(1, released)
+        val truncated = ChunkInput(5, { _, _ -> byteArrayOf() })
+        assertThrows(IOException::class.java) { truncated.read() }
+        truncated.close()
+    }
+
+    @Test
+    fun cacheEnforcesBudgetWithoutSharingMutableArrays() {
+        val cache = BoundedByteCache(4, 2)
+        val original = byteArrayOf(1, 2)
+        cache.put("a", original)
+        original[0] = 9
+        val returned = cache.get("a")!!
+        assertArrayEquals(byteArrayOf(1, 2), returned)
+        returned[0] = 8
+        assertArrayEquals(byteArrayOf(1, 2), cache.get("a"))
+        cache.put("b", byteArrayOf(3, 4))
+        cache.get("a")
+        cache.put("c", byteArrayOf(5, 6))
+        assertNull(cache.get("b"))
+        cache.put("huge", ByteArray(5))
+        assertNull(cache.get("huge"))
+        cache.put("empty1", byteArrayOf())
+        cache.put("empty2", byteArrayOf())
+        cache.put("empty3", byteArrayOf())
+        assertNull(cache.get("a"))
+        assertNull(cache.get("empty1"))
+    }
+}

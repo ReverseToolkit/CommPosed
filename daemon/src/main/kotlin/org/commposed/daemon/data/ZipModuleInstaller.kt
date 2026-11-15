@@ -12,7 +12,6 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.commposed.ipc.ZipModuleInstallTask
@@ -23,7 +22,7 @@ object ZipModuleInstaller {
   private val gson = Gson()
   private val workers = Executors.newFixedThreadPool(2)
   private val maintenance = Executors.newSingleThreadScheduledExecutor()
-  private val moduleLocks = ConcurrentHashMap<String, Any>()
+  private val moduleLocks = Array(32) { Any() }
   private val tasks = linkedMapOf<String, Task>()
   private val diskLock = Any()
   private const val PREPARED_TTL = 30L * 60 * 1000
@@ -33,15 +32,22 @@ object ZipModuleInstaller {
     val id: String,
     val requestId: String,
     val createdAt: Long,
-    var state: Int = 0,
+    @Volatile var state: Int = 0,
     var preparedAt: Long = 0,
-    var bytesCopied: Long = 0,
+    @Volatile var bytesCopied: Long = 0,
     var manifest: ZipModuleArchive.Manifest? = null,
     var expected: ModuleDatabase.ModuleRecord? = null,
     var errorCode: String? = null,
     var message: String? = null,
   ) {
-    fun row() = ModuleDatabase.InstallTaskRow(id, requestId, state, createdAt, gson.toJson(this))
+    fun row() =
+      ModuleDatabase.InstallTaskRow(
+        id,
+        requestId,
+        state,
+        createdAt,
+        gson.toJson(copy(manifest = manifest?.copy(resources = emptyList()))),
+      )
   }
 
   init {
@@ -83,14 +89,20 @@ object ZipModuleInstaller {
 
   fun initialize() = Unit
 
-  fun moduleLock(id: String): Any = moduleLocks.computeIfAbsent(id) { Any() }
+  fun moduleLock(id: String): Any =
+    moduleLocks[(id.hashCode() and Int.MAX_VALUE) % moduleLocks.size]
 
   fun privateDirectory(path: Path) {
+    val missing = generateSequence(path) { it.parent }.takeWhile { !Files.exists(it) }.toList()
     Files.createDirectories(
       path,
       PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")),
     )
     Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwx------"))
+    missing.asReversed().forEach { created ->
+      created.parent?.let(::syncDirectory)
+      syncDirectory(created)
+    }
   }
 
   fun syncDirectory(path: Path) {
@@ -160,6 +172,7 @@ object ZipModuleInstaller {
       ) {
         "Expected a read-only descriptor"
       }
+      Os.lseek(input.fileDescriptor, 0, OsConstants.SEEK_SET)
       val task: Task
       synchronized(this) {
         tasks.values
@@ -321,12 +334,13 @@ object ZipModuleInstaller {
           try {
             staging.toFile().copyRecursively(temporary.toFile(), overwrite = true)
             Files.walk(temporary).use { paths ->
-              paths
-                .filter { Files.isRegularFile(it) }
-                .forEach { path ->
+              paths.forEach { path ->
+                if (Files.isDirectory(path)) Os.chmod(path.toString(), 448)
+                else {
                   Os.chmod(path.toString(), 384)
                   java.io.FileOutputStream(path.toFile(), true).use { it.fd.sync() }
                 }
+              }
             }
             syncTreeDirectories(temporary)
             Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE)
@@ -368,6 +382,18 @@ object ZipModuleInstaller {
           else "Cannot publish module files or configuration",
         )
       } finally {
+        if (ModuleDatabase.zipVersion(manifest.id, manifest.revision) == null) {
+          FileSystem.archivesPath
+            .resolve(manifest.id)
+            .resolve(manifest.revision)
+            .toFile()
+            .deleteRecursively()
+          ConfigCache.zipNativeBase()
+            .resolve(manifest.id)
+            .resolve(manifest.revision)
+            .toFile()
+            .deleteRecursively()
+        }
         staging.toFile().deleteRecursively()
       }
     }

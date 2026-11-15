@@ -1,0 +1,12 @@
+formatVersion=1
+id=com.example.zipmodule
+name=ZIP Module Example
+version=1.0
+versionCode=1
+description=Framework-managed resources and persistent shared/host data
+author=CommPosed
+minApiVersion=101
+targetApiVersion=102
+staticScope=false
+autoHotReload=false
+exceptionMode=protective
