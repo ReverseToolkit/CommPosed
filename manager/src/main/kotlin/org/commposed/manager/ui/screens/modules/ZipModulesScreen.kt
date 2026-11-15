@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -27,12 +28,9 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.SearchOff
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +38,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,7 +57,6 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -69,7 +67,6 @@ import org.commposed.ipc.IManagerService
 import org.commposed.ipc.ZipModuleInfo
 import org.commposed.manager.R
 import org.commposed.manager.di.ServiceLocator
-import org.commposed.ui.PanelEmptyState
 import org.commposed.ui.PanelHeader
 import org.commposed.ui.SearchField
 import org.commposed.ui.SharedAlertDialog
@@ -81,6 +78,8 @@ fun ZipModulesScreen(
     viewModel: ZipModulesViewModel = viewModel(),
 ) {
     val modules by viewModel.modules.collectAsStateWithLifecycle()
+    val facts by viewModel.facts.collectAsStateWithLifecycle()
+    val service by ServiceLocator.service.collectAsStateWithLifecycle()
     val task by viewModel.task.collectAsStateWithLifecycle()
     val copying by viewModel.copying.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
@@ -104,7 +103,10 @@ fun ZipModulesScreen(
             if (uri != null) viewModel.import(uri, expectedId)
         }
     var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf(ModuleFilter.All) }
+    var sort by rememberSaveable { mutableStateOf(ModuleSort.EnabledFirst) }
     val loading by viewModel.loading.collectAsStateWithLifecycle()
+    val scanFailed by viewModel.scanFailed.collectAsStateWithLifecycle()
     val actions = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
     val canImport = !copying && task?.state?.let { it >= IManagerService.ZIP_COMMITTED } != false
@@ -112,17 +114,51 @@ fun ZipModulesScreen(
         expectedId = null
         launcher.launch(arrayOf("application/zip", "application/octet-stream"))
     }
+    val refresh = {
+        if (!refreshing) {
+            refreshing = true
+            actions.launch {
+                try {
+                    viewModel.refresh(refreshFacts = true)
+                } finally {
+                    refreshing = false
+                }
+            }
+        }
+        Unit
+    }
     val visible =
-        remember(modules, query) {
+        remember(modules, query, filter, sort, facts, scopeUser) {
             modules
                 .filter {
-                    query.isBlank() ||
-                        it.name.contains(query, true) ||
-                        it.moduleId.contains(query, true) ||
-                        it.description.contains(query, true)
+                    val matchesQuery =
+                        query.isBlank() ||
+                            it.name.contains(query, true) ||
+                            it.moduleId.contains(query, true) ||
+                            it.description.contains(query, true)
+                    val matchesFilter =
+                        when (filter) {
+                            ModuleFilter.All -> true
+                            ModuleFilter.Active -> it.enabled
+                            ModuleFilter.Inactive -> !it.enabled
+                        }
+                    matchesQuery && matchesFilter
                 }
                 .sortedWith(
-                    compareByDescending<ZipModuleInfo> { it.enabled }.thenBy { it.name.lowercase() }
+                    when (sort) {
+                        ModuleSort.EnabledFirst ->
+                            compareByDescending<ZipModuleInfo> { it.enabled }
+                                .thenBy { it.name.lowercase() }
+                        ModuleSort.Name -> compareBy { it.name.lowercase() }
+                        ModuleSort.RecentlyUpdated ->
+                            compareByDescending<ZipModuleInfo> { it.installedAt }
+                                .thenBy { it.name.lowercase() }
+                        ModuleSort.WidestScope ->
+                            compareByDescending<ZipModuleInfo> {
+                                    facts[ModuleKey(it.moduleId, scopeUser)]?.scopeCount ?: -1
+                                }
+                                .thenBy { it.name.lowercase() }
+                    }
                 )
         }
     LaunchedEffect(modules, loading) {
@@ -156,36 +192,37 @@ fun ZipModulesScreen(
                     }
                 },
             description = {
-                Text(
-                    stringResource(
-                        R.string.modules_active_of,
-                        modules.count { it.enabled },
-                        modules.size,
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (modules.isNotEmpty())
+                    Text(
+                        stringResource(
+                            R.string.modules_active_of,
+                            modules.count { it.enabled },
+                            modules.size,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
             },
             actions = {
                 IconButton(
-                    onClick = {
-                        refreshing = true
-                        actions.launch {
-                            try {
-                                viewModel.refresh()
-                            } finally {
-                                refreshing = false
-                            }
-                        }
-                    },
+                    onClick = refresh,
                     enabled = !refreshing,
                 ) {
                     if (refreshing)
                         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    else Icon(Icons.Rounded.Refresh, stringResource(R.string.zip_refresh))
+                    else
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            stringResource(R.string.zip_refresh),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                 }
-                FilledTonalIconButton(onClick = importModule, enabled = canImport) {
-                    Icon(Icons.Rounded.Add, stringResource(R.string.zip_import))
+                IconButton(onClick = importModule, enabled = canImport) {
+                    Icon(
+                        Icons.Rounded.Add,
+                        stringResource(R.string.zip_import),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             },
             search = {
@@ -194,7 +231,9 @@ fun ZipModulesScreen(
                     onQueryChange = { query = it },
                     placeholder = stringResource(R.string.modules_search_hint),
                     clearContentDescription = stringResource(R.string.modules_clear_search),
-                )
+                ) {
+                    ModuleFilterButton(filter, { filter = it }, sort, { sort = it })
+                }
             },
         )
         ModuleFormatSwitch(zip = true, onSelect = onFormatChange) {
@@ -209,72 +248,85 @@ fun ZipModulesScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        when {
-            loading && modules.isEmpty() ->
-                Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            modules.isEmpty() ->
-                Column(
-                    Modifier.weight(1f).fillMaxWidth().padding(32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        Icons.Rounded.Extension,
-                        null,
-                        Modifier.size(48.dp),
-                        tint = MaterialTheme.colorScheme.outline,
-                    )
-                    Text(
-                        stringResource(R.string.zip_empty),
-                        Modifier.padding(top = 16.dp),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        stringResource(R.string.zip_device_note),
-                        Modifier.padding(top = 8.dp, bottom = 20.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                    Button(onClick = importModule, enabled = canImport) {
-                        Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.zip_import))
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = refresh,
+            modifier = Modifier.weight(1f),
+        ) {
+            when {
+                loading && modules.isEmpty() ->
+                    Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+                visible.isEmpty() ->
+                    LazyColumn(Modifier.fillMaxSize()) {
+                        item {
+                            ModulesEmptyState(
+                                daemonAvailable = service != null,
+                                scanFailed = scanFailed,
+                                filtered = query.isNotBlank() || filter != ModuleFilter.All,
+                                modifier = Modifier.fillParentMaxSize(),
+                                emptyText = stringResource(R.string.zip_empty),
+                            )
+                        }
                     }
-                }
-            visible.isEmpty() ->
-                PanelEmptyState(
-                    Icons.Rounded.SearchOff,
-                    stringResource(R.string.modules_no_match),
-                    Modifier.weight(1f),
-                )
-            else ->
-                LazyColumn(
-                    Modifier.weight(1f),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp),
-                ) {
-                    items(visible, key = { it.moduleId }) { module ->
-                        ZipModuleRow(
-                            module,
-                            selected = module.moduleId in selection,
-                            onClick = {
-                                if (selection.isNotEmpty()) select(module.moduleId)
-                                else onModuleClick(module.moduleId, scopeUser)
-                            },
-                            onIconClick = { select(module.moduleId) },
-                            onLongClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                selected = module.moduleId
-                            },
-                        )
-                        HorizontalDivider(
-                            Modifier.padding(start = 108.dp, end = 32.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                        )
+                else ->
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp),
+                    ) {
+                        val onOpen: (String) -> Unit = { onModuleClick(it, scopeUser) }
+                        val onMenu: (String) -> Unit = {
+                            haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                            selected = it
+                        }
+                        if (sort == ModuleSort.EnabledFirst && query.isBlank()) {
+                            val active = visible.filter { it.enabled }
+                            val inactive = visible.filterNot { it.enabled }
+                            if (active.isNotEmpty()) {
+                                stickyHeader(key = "h:active") {
+                                    SectionHeader(
+                                        stringResource(R.string.modules_section_active),
+                                        active.size,
+                                    )
+                                }
+                                zipModuleRows(
+                                    active,
+                                    facts,
+                                    scopeUser,
+                                    selection,
+                                    onOpen,
+                                    ::select,
+                                    onMenu,
+                                )
+                            }
+                            if (inactive.isNotEmpty()) {
+                                stickyHeader(key = "h:inactive") {
+                                    SectionHeader(
+                                        stringResource(R.string.modules_section_inactive),
+                                        inactive.size,
+                                    )
+                                }
+                                zipModuleRows(
+                                    inactive,
+                                    facts,
+                                    scopeUser,
+                                    selection,
+                                    onOpen,
+                                    ::select,
+                                    onMenu,
+                                )
+                            }
+                        } else
+                            zipModuleRows(
+                                visible,
+                                facts,
+                                scopeUser,
+                                selection,
+                                onOpen,
+                                ::select,
+                                onMenu,
+                            )
                     }
-                }
+            }
         }
     }
     modules
@@ -451,6 +503,34 @@ fun ZipModulesScreen(
                     Text(stringResource(R.string.zip_close))
                 }
             },
+        )
+    }
+}
+
+/** Same row spacing and inset divider as the APK list. */
+private fun LazyListScope.zipModuleRows(
+    modules: List<ZipModuleInfo>,
+    facts: Map<ModuleKey, ModuleFacts>,
+    user: Int,
+    selection: List<String>,
+    onOpen: (String) -> Unit,
+    onSelect: (String) -> Unit,
+    onMenu: (String) -> Unit,
+) {
+    items(modules, key = { it.moduleId }) { module ->
+        ZipModuleRow(
+            module,
+            facts = facts[ModuleKey(module.moduleId, user)],
+            selected = module.moduleId in selection,
+            onClick = {
+                if (selection.isNotEmpty()) onSelect(module.moduleId) else onOpen(module.moduleId)
+            },
+            onIconClick = { onSelect(module.moduleId) },
+            onLongClick = { onMenu(module.moduleId) },
+        )
+        HorizontalDivider(
+            Modifier.padding(start = 108.dp, end = 32.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
         )
     }
 }

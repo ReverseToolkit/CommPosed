@@ -411,7 +411,7 @@ private fun ApkModulesScreen(
                             // as narrowing. Otherwise picking "Inactive" on a device where
                             // everything is on would say "you have no modules installed" over a
                             // list the filter had just hidden.
-                            EmptyState(
+                            ModulesEmptyState(
                                 daemonAvailable = daemonAvailable,
                                 scanFailed = scanFailed,
                                 filtered = query.isNotBlank() || filter != ModuleFilter.All,
@@ -679,7 +679,7 @@ private fun ModulesSearch(
 
 /** The filter menu that lives in the search field's trailing slot. */
 @Composable
-private fun ModuleFilterButton(
+internal fun ModuleFilterButton(
     filter: ModuleFilter,
     onFilterChange: (ModuleFilter) -> Unit,
     sort: ModuleSort,
@@ -963,11 +963,12 @@ private fun ApiBadge(module: InstalledModule, incompatible: Boolean) {
 }
 
 @Composable
-private fun EmptyState(
+internal fun ModulesEmptyState(
     daemonAvailable: Boolean,
     scanFailed: Boolean,
     filtered: Boolean,
     modifier: Modifier = Modifier.fillMaxSize(),
+    emptyText: String? = null,
 ) {
     Box(modifier = modifier.padding(32.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -980,16 +981,18 @@ private fun EmptyState(
             Spacer(Modifier.height(12.dp))
             Text(
                 text =
-                    stringResource(
-                        when {
-                            !daemonAvailable -> R.string.modules_no_daemon
-                            // Before the filter: "no modules match" would invite the reader to
-                            // widen it and find nothing.
-                            scanFailed -> R.string.modules_scan_failed
-                            filtered -> R.string.modules_no_match
-                            else -> R.string.modules_empty
-                        }
-                    ),
+                    if (daemonAvailable && !scanFailed && !filtered && emptyText != null) emptyText
+                    else
+                        stringResource(
+                            when {
+                                !daemonAvailable -> R.string.modules_no_daemon
+                                // Before the filter: "no modules match" would invite the reader to
+                                // widen it and find nothing.
+                                scanFailed -> R.string.modules_scan_failed
+                                filtered -> R.string.modules_no_match
+                                else -> R.string.modules_empty
+                            }
+                        ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
@@ -1105,7 +1108,7 @@ private fun ModuleListItem(
 
 /** A pinned label saying which half of the list you are in, and how big it is. */
 @Composable
-private fun SectionHeader(title: String, count: Int) {
+internal fun SectionHeader(title: String, count: Int) {
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),

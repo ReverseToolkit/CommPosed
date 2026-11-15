@@ -1,6 +1,7 @@
 package org.commposed.manager.ui.screens.modules
 
 import android.text.format.Formatter
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -59,7 +61,9 @@ import org.commposed.manager.R
 import org.commposed.manager.di.ServiceLocator
 import org.commposed.manager.ui.theme.LocalizedOverlay
 import org.commposed.ui.ApiBadge
+import org.commposed.ui.AppIcon
 import org.commposed.ui.ModuleRow
+import org.commposed.ui.REACH_ICON_SIZE
 import org.commposed.ui.SharedAlertDialog
 import org.commposed.ui.SheetAction
 import org.commposed.ui.SheetHeading
@@ -69,19 +73,30 @@ import org.commposed.ui.sheetRowColors
 @Composable
 internal fun ZipModuleRow(
     module: ZipModuleInfo,
+    facts: ModuleFacts?,
     selected: Boolean,
     onClick: () -> Unit,
     onIconClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val nameColor by
+        animateColorAsState(
+            if (module.enabled) colors.primary else colors.onSurfaceVariant,
+            label = "moduleNameColor",
+        )
     ModuleRow(
         icon = { ZipIcon(module) },
         name = module.name,
         versionName = module.version,
         description = module.description,
-        apiBadge = { ApiBadge("API", module.targetApiVersion.toString()) },
-        nameColor = if (module.enabled) colors.primary else colors.onSurface,
+        apiBadge = {
+            ApiBadge(
+                stringResource(R.string.modules_api_scale_modern),
+                module.targetApiVersion.toString(),
+            )
+        },
+        nameColor = nameColor,
         dimmed = !module.enabled,
         selected = selected,
         onClick = onClick,
@@ -94,10 +109,26 @@ internal fun ZipModuleRow(
                     Text(
                         stringResource(R.string.zip_load_failed),
                         color = colors.error,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
             } else null,
+        reachLeading =
+            if (facts?.scopeFramework == true) {
+                {
+                    Icon(
+                        Icons.Rounded.Android,
+                        stringResource(R.string.modules_scope_framework),
+                        Modifier.size(REACH_ICON_SIZE),
+                        tint = colors.primary,
+                    )
+                }
+            } else null,
+        reachIcons =
+            facts?.scopePreview.orEmpty().map { info ->
+                { AppIcon(info, null, size = REACH_ICON_SIZE) }
+            },
+        reachCount = (facts?.scopeCount ?: 0).coerceAtLeast(0),
     )
 }
 

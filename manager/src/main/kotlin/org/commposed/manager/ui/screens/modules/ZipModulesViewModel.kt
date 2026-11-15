@@ -9,12 +9,15 @@ import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.commposed.ipc.DeviceUser
@@ -24,6 +27,8 @@ import org.commposed.ipc.ZipModuleInfo
 import org.commposed.ipc.ZipModuleInstallTask
 import org.commposed.manager.data.model.AppInfo
 import org.commposed.manager.di.ServiceLocator
+import org.commposed.manager.logW
+import org.commposed.ui.REACH_PREVIEW_LIMIT
 
 /** ZIP identity is device-wide; Android packages describe only its scope targets. */
 class ZipModulesViewModel(private val saved: SavedStateHandle) : ViewModel() {
@@ -32,6 +37,8 @@ class ZipModulesViewModel(private val saved: SavedStateHandle) : ViewModel() {
     val modules = _modules.asStateFlow()
     private val _loading = MutableStateFlow(true)
     val loading = _loading.asStateFlow()
+    private val _scanFailed = MutableStateFlow(false)
+    val scanFailed = _scanFailed.asStateFlow()
     private val _task = MutableStateFlow<ZipModuleInstallTask?>(null)
     val task = _task.asStateFlow()
     private val _copying = MutableStateFlow(false)
@@ -39,26 +46,111 @@ class ZipModulesViewModel(private val saved: SavedStateHandle) : ViewModel() {
     private val _error = MutableStateFlow<String?>(null)
     val error = _error.asStateFlow()
     private var importRunning = false
+    private val _facts = MutableStateFlow<Map<ModuleKey, ModuleFacts>>(emptyMap())
+    val facts = _facts.asStateFlow()
+    private var factsJob: Job? = null
 
     init {
         viewModelScope.launch {
             ServiceLocator.service.collectLatest { service ->
                 if (service == null) return@collectLatest
+                refresh(refreshFacts = true)
                 while (true) {
-                    refresh()
                     pollTask()
                     delay(3000)
+                    refresh()
                 }
             }
         }
     }
 
-    suspend fun refresh() {
+    init {
+        viewModelScope.launch {
+            combine(ServiceLocator.modules.scopeRevision, ServiceLocator.modules.packageRevision) {
+                    scope,
+                    packages ->
+                    scope to packages
+                }
+                .drop(1)
+                .collect { loadFacts() }
+        }
+    }
+
+    suspend fun refresh(refreshFacts: Boolean = false) {
         daemon
             .getZipModules()
-            .onSuccess { _modules.value = it }
-            .onFailure { _error.value = it.message }
+            .onSuccess { modules ->
+                _scanFailed.value = false
+                val changed =
+                    modules.map { it.moduleId to it.revision } !=
+                        _modules.value.map { it.moduleId to it.revision }
+                _modules.value = modules
+                if (changed || refreshFacts) loadFacts()
+            }
+            .onFailure {
+                _scanFailed.value = true
+                _error.value = it.message
+            }
         _loading.value = false
+    }
+
+    /** Read scope after the list appears, once per module and split by target user. */
+    private fun loadFacts() {
+        factsJob?.cancel()
+        val modules = _modules.value
+        if (modules.isEmpty()) {
+            _facts.value = emptyMap()
+            return
+        }
+        factsJob = viewModelScope.launch {
+            try {
+                _facts.value =
+                    withContext(Dispatchers.IO) {
+                        val byPackage =
+                            ServiceLocator.apps.getInstalledApps().associateBy {
+                                it.packageName to it.userId
+                            }
+                        val users =
+                            daemon.getUsers().getOrNull()?.map { it.id }
+                                ?: (byPackage.keys.map { it.second } + 0).distinct()
+                        buildMap {
+                            modules.forEach { module ->
+                                val scope = daemon.getModuleScope(module.moduleId).getOrNull()
+                                users.forEach { user ->
+                                    // system_server is shared by every user. A ZIP identity is not
+                                    // an installed package, so no target is removed as a self hook.
+                                    val targets = scope?.filter {
+                                        it.userId == user || it.packageName == "system"
+                                    }
+                                    val apps =
+                                        targets?.filter { it.packageName != "system" }.orEmpty()
+                                    put(
+                                        ModuleKey(module.moduleId, user),
+                                        ModuleFacts(
+                                            scopeCount = if (targets == null) -1 else apps.size,
+                                            scopeFramework =
+                                                targets?.any { it.packageName == "system" } == true,
+                                            scopePreview =
+                                                apps
+                                                    .asSequence()
+                                                    .mapNotNull {
+                                                        byPackage[it.packageName to it.userId]
+                                                            ?.applicationInfo
+                                                    }
+                                                    .take(REACH_PREVIEW_LIMIT)
+                                                    .toList(),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                logW("zip modules: reading scope previews failed", failure)
+            }
+        }
     }
 
     private suspend fun pollTask() {
