@@ -183,9 +183,25 @@ class Database(context: Context? = FakeContext()) :
                 values.put("app_pkg_name", "system")
                 values.put("user_id", 0)
               }
-              db.insertWithOnConflict(table, null, values, SQLiteDatabase.CONFLICT_IGNORE).also {
-                check(it != -1L || table == "scope") { "Cannot migrate $table" }
-              }
+              // ContentValues inserts do not quote column names, including our `group` key.
+              val entries = values.valueSet().toList()
+              val columns = entries.joinToString(",") { "`${it.key.replace("`", "``")}`" }
+              val placeholders = entries.joinToString(",") { "?" }
+              db.compileStatement(
+                      "INSERT OR IGNORE INTO `$table` ($columns) VALUES ($placeholders)"
+                  )
+                  .use { statement ->
+                    entries.forEachIndexed { index, entry ->
+                      android.database.DatabaseUtils.bindObjectToProgram(
+                          statement,
+                          index + 1,
+                          entry.value,
+                      )
+                    }
+                    check(statement.executeInsert() != -1L || table == "scope") {
+                      "Cannot migrate $table"
+                    }
+                  }
             }
           }
         }
