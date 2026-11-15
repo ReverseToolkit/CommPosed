@@ -368,7 +368,6 @@ subprojects {
         setOf(
             ":external:apache",
             ":external:axml",
-            ":legacy",
             ":services:daemon-service",
             ":services:manager-service",
         )

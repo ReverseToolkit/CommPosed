@@ -36,7 +36,7 @@ interface ICommPosedDaemon {
      *                       global ref); letting it be collected looks exactly like dying.
      */
     @nullable IFrameworkService attachProcess(int uid, int pid, String processName,
-                                              IBinder processLifeToken);
+                                              IBinder processLifeToken, int runtimeProtocol);
 
     /** Gives the daemon system_server's ActivityThread and activity token, once they exist. */
     oneway void dispatchSystemServerContext(in IBinder activityThread, in IBinder activityToken);

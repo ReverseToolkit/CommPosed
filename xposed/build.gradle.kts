@@ -40,6 +40,7 @@ android {
 }
 
 dependencies {
+    api(projects.moduleApi)
     implementation(projects.external.axml)
     implementation(projects.hiddenapi.bridge)
     implementation(projects.services.daemonService)

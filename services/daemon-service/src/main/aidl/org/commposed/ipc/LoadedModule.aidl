@@ -1,6 +1,8 @@
 package org.commposed.ipc;
 
 import org.commposed.ipc.ModuleCode;
+import org.commposed.ipc.IModuleResourceService;
+import org.commposed.ipc.IModuleDataService;
 import org.commposed.ipc.IModuleService;
 
 /**
@@ -12,6 +14,11 @@ import org.commposed.ipc.IModuleService;
  * with it.</p>
  */
 parcelable LoadedModule {
+    /** APK=0, ZIP=1. Never inferred from a path. */
+    int sourceType;
+    @nullable String revision;
+    @nullable IModuleResourceService resourceService;
+    @nullable IModuleDataService dataService;
     /** The module app's package name, which is the module's identity everywhere. */
     String packageName;
 

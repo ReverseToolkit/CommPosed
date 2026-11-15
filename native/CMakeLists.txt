@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD 23)
 
 add_subdirectory(${COMMPOSED_ROOT}/external external)
 
-file(GLOB_RECURSE NATIVE_SOURCES "src/*.cpp")
+file(GLOB_RECURSE NATIVE_SOURCES CONFIGURE_DEPENDS "src/*.cpp")
 add_library(${PROJECT_NAME} STATIC ${NATIVE_SOURCES})
 
 set(IGNORED_WARNINGS

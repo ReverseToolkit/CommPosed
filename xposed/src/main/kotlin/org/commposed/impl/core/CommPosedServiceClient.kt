@@ -2,9 +2,9 @@ package org.commposed.impl.core
 
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import org.commposed.ipc.LoadedModule
-import org.commposed.ipc.IProcessChannel
 import org.commposed.ipc.IFrameworkService
+import org.commposed.ipc.IProcessChannel
+import org.commposed.ipc.LoadedModule
 import org.commposed.util.Log
 
 /**
@@ -24,10 +24,10 @@ object CommPosedServiceClient : IFrameworkService, IBinder.DeathRecipient {
         val binder = appService?.asBinder()
         if (service == null && binder != null) {
             runCatching {
-                    service = appService
-                    processName = niceName
-                    binder.linkToDeath(this, 0)
-                }
+                service = appService
+                processName = niceName
+                binder.linkToDeath(this, 0)
+            }
                 .onFailure {
                     Log.e(TAG, "Failed to link to death for service in process: $niceName", it)
                     service = null
@@ -58,16 +58,8 @@ object CommPosedServiceClient : IFrameworkService, IBinder.DeathRecipient {
         return runCatching { service?.isLogMuted == true }.getOrDefault(false)
     }
 
-    override fun getLegacyModules(): List<LoadedModule> {
-        return runCatching { service?.legacyModules }.getOrNull() ?: emptyList()
-    }
-
     override fun getModules(): List<LoadedModule> {
         return runCatching { service?.modules }.getOrNull() ?: emptyList()
-    }
-
-    override fun getPrefsPath(packageName: String): String? {
-        return runCatching { service?.getPrefsPath(packageName) }.getOrNull()
     }
 
     override fun openManagerApk(): ParcelFileDescriptor? {

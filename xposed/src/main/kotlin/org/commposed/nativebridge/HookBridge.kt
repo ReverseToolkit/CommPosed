@@ -4,12 +4,10 @@ import dalvik.annotation.optimization.FastNative
 import java.lang.reflect.Executable
 import java.lang.reflect.Field
 import java.lang.reflect.InvocationTargetException
-import java.lang.reflect.Method
 
 object HookBridge {
     @JvmStatic
     external fun hookMethod(
-        useModernApi: Boolean,
         hookMethod: Executable,
         hooker: Class<*>,
         priority: Int,
@@ -18,7 +16,6 @@ object HookBridge {
 
     @JvmStatic
     external fun unhookMethod(
-        useModernApi: Boolean,
         hookMethod: Executable,
         callback: Any?,
     ): Boolean
@@ -36,7 +33,6 @@ object HookBridge {
      */
     @JvmStatic
     external fun replaceCallback(
-        useModernApi: Boolean,
         hookMethod: Executable,
         oldCallback: Any?,
         newCallback: Any?,
@@ -68,15 +64,15 @@ object HookBridge {
     /**
      * Runs [executable]'s own body, skipping the trampoline of every hook installed on it.
      *
-     * The one dispatch primitive behind the whole invoker family, and behind the legacy bridge.
-     * JNI performs no access control, which is what lets an invocation through an invoker bypass
-     * access checks - and no receiver or argument check either, so this refuses against
-     * [parameterTypes] everything reflection would refuse. Callers refuse it earlier still, so that
-     * their own refusal is not reported as something the call produced.
+     * The one dispatch primitive behind the whole invoker family, and behind the legacy bridge. JNI
+     * performs no access control, which is what lets an invocation through an invoker bypass access
+     * checks - and no receiver or argument check either, so this refuses against [parameterTypes]
+     * everything reflection would refuse. Callers refuse it earlier still, so that their own
+     * refusal is not reported as something the call produced.
      *
      * [shorty] carries the return type first, then one character per parameter. [declaringClass] is
-     * the class to dispatch against, which is the superclass for a `newInstanceSpecial`.
-     * [isStatic] and [nonVirtual] pick the JNI call form; a null [args] means no arguments.
+     * the class to dispatch against, which is the superclass for a `newInstanceSpecial`. [isStatic]
+     * and [nonVirtual] pick the JNI call form; a null [args] means no arguments.
      *
      * Only what the call itself throws is reported wrapped in [InvocationTargetException]; a
      * refusal of the receiver or of an argument propagates raw, as `Method#invoke` reports it.
@@ -106,15 +102,15 @@ object HookBridge {
      * Clears the final flag ART reads, so that reflection will write [field] again.
      *
      * Android 17 refuses every reflective write to a static final field however accessible the
-     * [Field] is, and clearing the reflective copy's flag does not help because the check reads
-     * the ArtField. The write itself stays with reflection, which keeps its conversions and its
+     * [Field] is, and clearing the reflective copy's flag does not help because the check reads the
+     * ArtField. The write itself stays with reflection, which keeps its conversions and its
      * exceptions; this only stops it being refused.
      *
      * [modifiers] must be `field.modifiers`. It is checked against the flags about to be written,
      * so a runtime that lays an ArtField out differently is left alone rather than corrupted.
      *
-     * Returns false when the field is still final, which is the caller's cue to report the
-     * failure it already had. The field stays writable afterwards.
+     * Returns false when the field is still final, which is the caller's cue to report the failure
+     * it already had. The field stays writable afterwards.
      */
     @JvmStatic external fun makeFieldWritable(field: Field, modifiers: Int): Boolean
 
@@ -123,14 +119,14 @@ object HookBridge {
     external fun callbackSnapshot(
         hooker_callback: Class<*>,
         method: Executable,
-    ): Array<Array<Any?>>?
+    ): Array<Any?>?
 
     /**
-     * Locates a class's static initializer without initializing it.
-     * [artMethods] must be the ArtMethod addresses of the class's declared constructors and
-     * methods, which reflection can supply without triggering initialization, and [artMethodSize]
-     * the size of one ArtMethod. One member is enough, which matters because a class whose only
-     * members are the static initializer and an implicit constructor shows just one to reflection.
+     * Locates a class's static initializer without initializing it. [artMethods] must be the
+     * ArtMethod addresses of the class's declared constructors and methods, which reflection can
+     * supply without triggering initialization, and [artMethodSize] the size of one ArtMethod. One
+     * member is enough, which matters because a class whose only members are the static initializer
+     * and an implicit constructor shows just one to reflection.
      *
      * Returns null when the class has no static initializer or the method layout is not the one
      * this relies on.
@@ -141,14 +137,4 @@ object HookBridge {
         artMethods: LongArray,
         artMethodSize: Long,
     ): Executable?
-
-    /**
-     * The class name prefixes of the legacy `de.robv` API as this process will actually be asked
-     * for them, which is not the same as what they are called in source: dex obfuscation rewrites
-     * them, in the framework and in every module, to a different random string on every boot.
-     *
-     * A module targeting API 102 is not allowed to reach any of them, and the module class loader
-     * is the only place that can be enforced.
-     */
-    @JvmStatic external fun legacyApiPrefixes(): Array<String>
 }

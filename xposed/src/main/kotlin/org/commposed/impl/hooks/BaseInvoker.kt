@@ -7,7 +7,6 @@ import java.lang.reflect.Executable
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
-import org.commposed.impl.di.CommPosedBootstrap
 import org.commposed.nativebridge.HookBridge
 import org.commposed.util.Utils
 
@@ -86,8 +85,7 @@ internal abstract class BaseInvoker<T : Invoker<T, U>, U : Executable>(
                         ?: return dispatch(receiver, actualArgs)
 
                 @Suppress("UNCHECKED_CAST")
-                val allModernHooks = snapshots[0] as Array<CommPosedHookRecord>
-                val legacyHooks = snapshots[1]
+                val allModernHooks = snapshots as Array<CommPosedHookRecord>
 
                 // Filter hooks to respect the maxPriority requested by the module
                 val filteredHooks =
@@ -103,19 +101,8 @@ internal abstract class BaseInvoker<T : Invoker<T, U>, U : Executable>(
                     }
                 }
 
-                val terminal: (Any?, Array<Any?>) -> Any? = { tObj, tArgs ->
-                    val delegate = CommPosedBootstrap.delegate
-                    if (legacyHooks.isNotEmpty() && delegate != null) {
-                        delegate.processLegacyHook(executable, tObj, tArgs, legacyHooks) {
-                            runOriginal(tObj, tArgs)
-                        }
-                    } else {
-                        runOriginal(tObj, tArgs)
-                    }
-                }
-
                 val chain =
-                    CommPosedChain(executable, receiver, actualArgs, filteredHooks, 0, terminal)
+                    CommPosedChain(executable, receiver, actualArgs, filteredHooks, 0, runOriginal)
                 try {
                     chain.proceed()
                 } catch (t: Throwable) {

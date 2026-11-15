@@ -8,7 +8,6 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.os.SystemClock
-import org.commposed.util.Log
 import io.github.libxposed.service.HookedProcess
 import io.github.libxposed.service.IHotReloadCallback
 import io.github.libxposed.service.IXposedScopeCallback
@@ -20,18 +19,19 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import org.commposed.ipc.HotReloadOutcome
-import org.commposed.ipc.LoadedModule
-import org.commposed.ipc.IHotReloadOutcomeReceiver
 import org.commposed.daemon.BuildConfig
 import org.commposed.daemon.data.ConfigCache
 import org.commposed.daemon.data.FileSystem
 import org.commposed.daemon.data.ModuleDatabase
 import org.commposed.daemon.data.PreferenceStore
 import org.commposed.daemon.system.NotificationManager
-import org.commposed.daemon.system.ProcessFreezer
 import org.commposed.daemon.system.PER_USER_RANGE
+import org.commposed.daemon.system.ProcessFreezer
 import org.commposed.daemon.system.activityManager
+import org.commposed.ipc.HotReloadOutcome
+import org.commposed.ipc.IHotReloadOutcomeReceiver
+import org.commposed.ipc.LoadedModule
+import org.commposed.util.Log
 
 private const val TAG = "CommPosedModuleAppService"
 
@@ -51,8 +51,9 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
   companion object {
     // Per-target serialization lives on the target itself; this only keeps one slow target from
     // delaying another.
-    private val hotReloadExecutor =
-        Executors.newCachedThreadPool { r -> Thread(r, "commposed-hot-reload") }
+    private val hotReloadExecutor = Executors.newCachedThreadPool { r ->
+      Thread(r, "commposed-hot-reload")
+    }
 
     // How long a target gets to answer. Generous, because the whole point is that the callee runs
     // module code - but finite, because binder is not, and a target left in RELOADING answers every
@@ -79,12 +80,12 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
     /**
      * Which send is running for a uid right now, so the three observer callbacks agree on one.
      *
-     * The uid alone was not enough to say that. [uidGone] deliberately drops the marker rather
-     * than wait for a send that may never return, so from that moment a replacement process can
-     * start a second send while the first is still blocked — and the first, on its way out, would
-     * remove the marker the second is holding, letting a *third* start behind it, and would then
-     * commit its own dead process's result over the second's. The value is the attempt that owns
-     * the uid: a send touches nothing unless the token it was handed is still the one here.
+     * The uid alone was not enough to say that. [uidGone] deliberately drops the marker rather than
+     * wait for a send that may never return, so from that moment a replacement process can start a
+     * second send while the first is still blocked — and the first, on its way out, would remove
+     * the marker the second is holding, letting a *third* start behind it, and would then commit
+     * its own dead process's result over the second's. The value is the attempt that owns the uid:
+     * a send touches nothing unless the token it was handed is still the one here.
      */
     private val sending = ConcurrentHashMap<Int, Any>()
 
@@ -98,11 +99,11 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
     /**
      * Held wherever [uidSet] and [deliveries] change hands: the three places that hand a uid over
      * are a send committing its result, [uidGone], and the death of the process that took the
-     * binder, and each of them reads one of the two fields to decide what to do to the other.
-     * Both are individually atomic, which is what made the gap between them easy to miss — a send
-     * that tested its ownership and was then overtaken by [uidGone] before it added the uid left
-     * the uid marked as served with nothing serving it, and the replacement process was refused at
-     * the top of [uidStarts] with no later uid edge to come.
+     * binder, and each of them reads one of the two fields to decide what to do to the other. Both
+     * are individually atomic, which is what made the gap between them easy to miss — a send that
+     * tested its ownership and was then overtaken by [uidGone] before it added the uid left the uid
+     * marked as served with nothing serving it, and the replacement process was refused at the top
+     * of [uidStarts] with no later uid edge to come.
      *
      * Nothing that blocks runs under it: the send itself is outside, and `linkToDeath` is a local
      * call.
@@ -130,11 +131,11 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
      * Once [MAX_CONSECUTIVE_BINDER_FAILURES] have piled up the retries are throttled to one per
      * [BINDER_RETRY_COOLDOWN_MS] — the count is held at the ceiling rather than reset by the
      * attempt that the cooldown lets through, or the ceiling would simply be re-climbed and three
-     * more attempts allowed every minute for ever. A run is forgotten after
-     * [BINDER_FAILURE_RUN_MS] without a failure, so an occasional one never accumulates. Throttled
-     * rather than abandoned, and cleared by the first success, because the app may simply have been
-     * mid-update or out of memory; a module written off for good on three failures would be a worse
-     * bug than the one this is fixing.
+     * more attempts allowed every minute for ever. A run is forgotten after [BINDER_FAILURE_RUN_MS]
+     * without a failure, so an occasional one never accumulates. Throttled rather than abandoned,
+     * and cleared by the first success, because the app may simply have been mid-update or out of
+     * memory; a module written off for good on three failures would be a worse bug than the one
+     * this is fixing.
      */
     private val binderFailures = ConcurrentHashMap<Int, FailureRun>()
 
@@ -149,8 +150,9 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
     // every uid transition on the device. A module app that never publishes therefore stalls the
     // delivery of every *other* module's binder behind it: eight and a half seconds, measured, on
     // a device where one module app was crash-looping. One thread per module keeps that local.
-    private val binderExecutor =
-        Executors.newCachedThreadPool { r -> Thread(r, "commposed-module-binder") }
+    private val binderExecutor = Executors.newCachedThreadPool { r ->
+      Thread(r, "commposed-module-binder")
+    }
 
     fun uidClear() {
       uidSet.clear()
@@ -163,7 +165,7 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
       val attempt = Any()
       if (sending.putIfAbsent(uid, attempt) != null) return
       val module = ConfigCache.getModuleByUid(uid)
-      if (module?.code?.legacy != false) {
+      if (module == null || module.sourceType != 0) {
         sending.remove(uid, attempt)
         return
       }
@@ -175,33 +177,33 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
       // Off the observer thread, and never inline: see [binderExecutor]. Caught, because a uid
       // left in [sending] by a rejected submission is one this never looks at again.
       runCatching {
-            binderExecutor.execute {
-              try {
-                val delivered = service.sendBinder(uid)
-                if (delivered != null) {
-                  // Only the attempt that still owns the uid may say the module has its service.
-                  // An abandoned one spoke to a process the uid has already outlived, and marking
-                  // the uid served on its word is what refuses the process that replaced it.
-                  synchronized(deliveryLock) {
-                    if (sending[uid] === attempt) {
-                      uidSet.add(uid)
-                      binderFailures.remove(uid)
-                      linkDelivery(uid, delivered)
-                    }
-                  }
-                } else {
-                  // Counted whether or not this attempt still owns the uid, unlike the success
-                  // above: a module app that dies while the platform waits for its provider is
-                  // exactly what the throttle is for, and it is also exactly what takes the
-                  // ownership away. A failure dropped for being stale is one the restart loop
-                  // never has to pay for.
-                  recordFailure(uid, module.packageName)
+        binderExecutor.execute {
+          try {
+            val delivered = service.sendBinder(uid)
+            if (delivered != null) {
+              // Only the attempt that still owns the uid may say the module has its service.
+              // An abandoned one spoke to a process the uid has already outlived, and marking
+              // the uid served on its word is what refuses the process that replaced it.
+              synchronized(deliveryLock) {
+                if (sending[uid] === attempt) {
+                  uidSet.add(uid)
+                  binderFailures.remove(uid)
+                  linkDelivery(uid, delivered)
                 }
-              } finally {
-                sending.remove(uid, attempt)
               }
+            } else {
+              // Counted whether or not this attempt still owns the uid, unlike the success
+              // above: a module app that dies while the platform waits for its provider is
+              // exactly what the throttle is for, and it is also exactly what takes the
+              // ownership away. A failure dropped for being stale is one the restart loop
+              // never has to pay for.
+              recordFailure(uid, module.packageName)
             }
+          } finally {
+            sending.remove(uid, attempt)
           }
+        }
+      }
           .onFailure {
             sending.remove(uid, attempt)
             Log.w(TAG, "Could not schedule the binder delivery for ${module.packageName}", it)
@@ -211,10 +213,10 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
     /**
      * Watches the process that took the binder, so [uidSet] forgets the uid when it dies.
      *
-     * [uidGone] is not enough on its own — it only fires when the *uid* has no processes left —
-     * and this is what makes a second delivery to a restarted module app possible. A death
-     * recipient on a proxy is not a client of anything, so unlike the provider reference it puts
-     * no floor under the process's priority.
+     * [uidGone] is not enough on its own — it only fires when the *uid* has no processes left — and
+     * this is what makes a second delivery to a restarted module app possible. A death recipient on
+     * a proxy is not a client of anything, so unlike the provider reference it puts no floor under
+     * the process's priority.
      *
      * Called under [deliveryLock], by the attempt that owns the uid.
      */
@@ -233,11 +235,11 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
             }
           }
       runCatching {
-            provider.linkToDeath(recipient, 0)
-            deliveries.put(uid, provider to recipient)?.let { (old, previous) ->
-              runCatching { old.unlinkToDeath(previous, 0) }
-            }
-          }
+        provider.linkToDeath(recipient, 0)
+        deliveries.put(uid, provider to recipient)?.let { (old, previous) ->
+          runCatching { old.unlinkToDeath(previous, 0) }
+        }
+      }
           // Already dead, which is an answer in itself: whatever took the binder is gone, so the
           // uid must not stay marked as served.
           .onFailure { uidSet.remove(uid) }
@@ -259,7 +261,8 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
         val now = SystemClock.elapsedRealtime()
         val count =
             when {
-              // A run is forgotten only after a long quiet spell, not after one cooldown. Forgetting
+              // A run is forgotten only after a long quiet spell, not after one cooldown.
+              // Forgetting
               // it at the cooldown meant the attempt the cooldown let through reset the count, so
               // the ceiling was re-climbed and three more attempts allowed every minute, for ever.
               previous == null || now - previous.atElapsed >= BINDER_FAILURE_RUN_MS -> 1
@@ -278,7 +281,8 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
         Log.w(
             TAG,
             "$modulePkg/$uid failed to take its binder $MAX_CONSECUTIVE_BINDER_FAILURES times in" +
-                " a row; retrying at most once every ${BINDER_RETRY_COOLDOWN_MS / 1000}s")
+                " a row; retrying at most once every ${BINDER_RETRY_COOLDOWN_MS / 1000}s",
+        )
       }
     }
 
@@ -351,48 +355,50 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
     // nothing to link, which is why the old leak was permanent rather than merely long.
     val token = Binder()
     return runCatching {
-          // The tag argument arrived in Q, replacing the three-argument form rather than
-          // overloading it, so each side of that line is a NoSuchMethodError on the other. The
-          // branch was in the Java daemon and was lost in the Kotlin rewrite (#597), which means
-          // no modern module has been handed its service on 8.1 or 9 since — swallowed, because
-          // the error lands in the runCatching below and reads as an ordinary failed delivery.
-          val provider =
-              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      // The tag argument arrived in Q, replacing the three-argument form rather than
+      // overloading it, so each side of that line is a NoSuchMethodError on the other. The
+      // branch was in the Java daemon and was lost in the Kotlin rewrite (#597), which means
+      // no modern module has been handed its service on 8.1 or 9 since — swallowed, because
+      // the error lands in the runCatching below and reads as an ordinary failed delivery.
+      val provider =
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 activityManager?.getContentProviderExternal(authority, userId, token, "commposed")
               } else {
                 activityManager?.getContentProviderExternal(authority, userId, token)
-              }?.provider
-
-          if (provider == null) {
-            Log.d(TAG, "No service provider for $name")
-            return@runCatching null
-          }
-
-          val extra = Bundle().apply { putBinder("binder", asBinder()) }
-          val reply: Bundle? =
-              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                provider.call(
-                    AttributionSource.Builder(1000).setPackageName("android").build(),
-                    authority,
-                    SEND_BINDER,
-                    null,
-                    extra)
-              } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.R) {
-                provider.call("android", null, authority, SEND_BINDER, null, extra)
-              } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
-                provider.call("android", authority, SEND_BINDER, null, extra)
-              } else {
-                provider.call("android", SEND_BINDER, null, extra)
               }
+              ?.provider
 
-          if (reply != null) {
-            Log.d(TAG, "Sent module binder to $name")
-            provider.asBinder()
+      if (provider == null) {
+        Log.d(TAG, "No service provider for $name")
+        return@runCatching null
+      }
+
+      val extra = Bundle().apply { putBinder("binder", asBinder()) }
+      val reply: Bundle? =
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            provider.call(
+                AttributionSource.Builder(1000).setPackageName("android").build(),
+                authority,
+                SEND_BINDER,
+                null,
+                extra,
+            )
+          } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.R) {
+            provider.call("android", null, authority, SEND_BINDER, null, extra)
+          } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+            provider.call("android", authority, SEND_BINDER, null, extra)
           } else {
-            Log.w(TAG, "Failed to send module binder to $name")
-            null
+            provider.call("android", SEND_BINDER, null, extra)
           }
-        }
+
+      if (reply != null) {
+        Log.d(TAG, "Sent module binder to $name")
+        provider.asBinder()
+      } else {
+        Log.w(TAG, "Failed to send module binder to $name")
+        null
+      }
+    }
         .onFailure { Log.w(TAG, "Failed to send module binder for uid $uid", it) }
         // Unconditionally, and not only when a provider came back. The platform registers the
         // external client *before* it waits for the app to publish, and the two returns that
@@ -414,11 +420,11 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
    * Gives back the reference [sendBinder] took, whatever became of the call in between.
    *
    * The user id has to be named, and can be from Q. The plain form is all that API 27 and 28 have,
-   * and there the platform resolves the name against the *caller's* user, which is the daemon's:
-   * a reference taken for a module in a secondary user cannot be given back at all, and asking
-   * anyway would decrement the token-less counter of whatever record user 0 has under that name.
-   * So on those two releases a secondary user's reference is left to the token instead — the
-   * platform links the handle to the token's death, so the reference goes when the daemon does.
+   * and there the platform resolves the name against the *caller's* user, which is the daemon's: a
+   * reference taken for a module in a secondary user cannot be given back at all, and asking anyway
+   * would decrement the token-less counter of whatever record user 0 has under that name. So on
+   * those two releases a secondary user's reference is left to the token instead — the platform
+   * links the handle to the token's death, so the reference goes when the daemon does.
    */
   private fun releaseProvider(authority: String, token: Binder, userId: Int) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && userId != 0) {
@@ -426,12 +432,12 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
       return
     }
     runCatching {
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            activityManager?.removeContentProviderExternalAsUser(authority, token, userId)
-          } else {
-            activityManager?.removeContentProviderExternal(authority, token)
-          }
-        }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        activityManager?.removeContentProviderExternalAsUser(authority, token, userId)
+      } else {
+        activityManager?.removeContentProviderExternal(authority, token)
+      }
+    }
         .onFailure { Log.w(TAG, "Failed to release the provider reference for $authority", it) }
   }
 
@@ -439,7 +445,8 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
     val appId = Binder.getCallingUid() % PER_USER_RANGE
     if (loadedModule.appId != appId) {
       throw RemoteException(
-          "Module ${loadedModule.packageName} is not for uid ${Binder.getCallingUid()}")
+          "Module ${loadedModule.packageName} is not for uid ${Binder.getCallingUid()}"
+      )
     }
     return Binder.getCallingUid() / PER_USER_RANGE
   }
@@ -452,14 +459,14 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
    * The whole version, not just its name.
    *
    * The interface promises a module "the framework version" as a string, and what goes in it is
-   * this implementation's to decide. "2.0" was true and useless: the number that identifies a
-   * build is the commit count, and even that is shared by every branch built at the same depth, so
-   * a module author reading a bug report could not tell which framework produced it. The manager's
+   * this implementation's to decide. "2.0" was true and useless: the number that identifies a build
+   * is the commit count, and even that is shared by every branch built at the same depth, so a
+   * module author reading a bug report could not tell which framework produced it. The manager's
    * status page grew the exact build for that reason; a module author receives bug reports too.
    *
    * The parenthesised group stays purely numeric and [getFrameworkVersionCode] still answers with
-   * the number on its own, so nothing that wants to *compare* versions has any reason to parse
-   * this string.
+   * the number on its own, so nothing that wants to *compare* versions has any reason to parse this
+   * string.
    */
   override fun getFrameworkVersion() =
       ensureModule().let {
@@ -528,7 +535,8 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
       val beyond = requested.filterNot { claimed.contains(it) }
       if (beyond.isNotEmpty()) {
         callback.onScopeRequestFailed(
-            "This module declares a static scope, so ${beyond.joinToString()} cannot be added")
+            "This module declares a static scope, so ${beyond.joinToString()} cannot be added"
+        )
         return
       }
     }
@@ -564,11 +572,17 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
     // to reach the caller as a FAILED result, not as "invalid target id".
     val target =
         FrameworkService.getHotReloadTarget(targetId, loadedModule.packageName, userId)
-            ?: throw SecurityException("Target $targetId is not a target of ${loadedModule.packageName}")
+            ?: throw SecurityException(
+                "Target $targetId is not a target of ${loadedModule.packageName}"
+            )
 
     if (!target.hotReloadable) {
       // Hot reload is specified only for modules declaring exactly one Java entry class.
-      report(callback, IXposedService.HOT_RELOAD_UNSUPPORTED, "Module has no single Java entry class")
+      report(
+          callback,
+          IXposedService.HOT_RELOAD_UNSUPPORTED,
+          "Module has no single Java entry class",
+      )
       return
     }
 
@@ -698,7 +712,9 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
 
   private fun report(callback: IHotReloadCallback?, status: Int, message: String?) {
     runCatching { callback?.onHotReloadResult(status, message) }
-        .onFailure { Log.w(TAG, "Cannot deliver hot reload result to ${loadedModule.packageName}", it) }
+        .onFailure {
+          Log.w(TAG, "Cannot deliver hot reload result to ${loadedModule.packageName}", it)
+        }
   }
 
   override fun requestRemotePreferences(group: String): Bundle {
@@ -706,7 +722,8 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
     return Bundle().apply {
       putSerializable(
           "map",
-          PreferenceStore.getModulePrefs(loadedModule.packageName, userId, group) as Serializable)
+          PreferenceStore.getModulePrefs(loadedModule.packageName, userId, group) as Serializable,
+      )
     }
   }
 
@@ -729,10 +746,13 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
     }
 
     runCatching {
-          PreferenceStore.updateModulePrefs(loadedModule.packageName, userId, group, values)
-          (loadedModule.service as? InjectedModuleService)
-              ?.onUpdateRemotePreferences(group, userId, diff)
-        }
+      PreferenceStore.updateModulePrefs(loadedModule.packageName, userId, group, values)
+      (loadedModule.service as? InjectedModuleService)?.onUpdateRemotePreferences(
+          group,
+          userId,
+          diff,
+      )
+    }
         .getOrElse { throw RemoteException(it.message) }
   }
 
@@ -741,18 +761,25 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
     PreferenceStore.deleteModulePrefs(loadedModule.packageName, userId, group)
     // Hooked processes hold an in-process cache of the group; without this they keep serving the
     // deleted values until their process restarts.
-    (loadedModule.service as? InjectedModuleService)
-        ?.onUpdateRemotePreferences(group, userId, Bundle().apply { putBoolean("clear", true) })
+    (loadedModule.service as? InjectedModuleService)?.onUpdateRemotePreferences(
+        group,
+        userId,
+        Bundle().apply { putBoolean("clear", true) },
+    )
   }
 
   override fun listRemoteFiles(): Array<String> {
     val userId = ensureModule()
     return runCatching {
-          FileSystem.resolveModuleDir(
-                  loadedModule.packageName, "files", userId, Binder.getCallingUid())
-              .toFile()
-              .list() ?: emptyArray()
-        }
+      FileSystem.resolveModuleDir(
+              loadedModule.packageName,
+              "files",
+              userId,
+              Binder.getCallingUid(),
+          )
+          .toFile()
+          .list() ?: emptyArray()
+    }
         .getOrElse { throw RemoteException(it.message) }
   }
 
@@ -760,14 +787,20 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
     val userId = ensureModule()
     FileSystem.ensureModuleFilePath(path)
     return runCatching {
-          val file =
-              FileSystem.resolveModuleDir(
-                      loadedModule.packageName, "files", userId, Binder.getCallingUid())
-                  .resolve(path)
-                  .toFile()
-          ParcelFileDescriptor.open(
-              file, ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_READ_WRITE)
-        }
+      val file =
+          FileSystem.resolveModuleDir(
+                  loadedModule.packageName,
+                  "files",
+                  userId,
+                  Binder.getCallingUid(),
+              )
+              .resolve(path)
+              .toFile()
+      ParcelFileDescriptor.open(
+          file,
+          ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_READ_WRITE,
+      )
+    }
         .getOrElse { throw RemoteException(it.message) }
   }
 
@@ -775,12 +808,16 @@ class ModuleAppService(private val loadedModule: LoadedModule) : IXposedService.
     val userId = ensureModule()
     FileSystem.ensureModuleFilePath(path)
     return runCatching {
-          FileSystem.resolveModuleDir(
-                  loadedModule.packageName, "files", userId, Binder.getCallingUid())
-              .resolve(path)
-              .toFile()
-              .delete()
-        }
+      FileSystem.resolveModuleDir(
+              loadedModule.packageName,
+              "files",
+              userId,
+              Binder.getCallingUid(),
+          )
+          .resolve(path)
+          .toFile()
+          .delete()
+    }
         .getOrElse { throw RemoteException(it.message) }
   }
 }

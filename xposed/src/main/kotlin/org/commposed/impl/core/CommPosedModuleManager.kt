@@ -1,11 +1,10 @@
 package org.commposed.impl.core
 
+import android.app.ActivityThread
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
-import android.app.ActivityThread
 import android.util.ArrayMap
-import java.util.concurrent.atomic.AtomicBoolean
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedInterface.ExceptionMode
 import io.github.libxposed.api.XposedModule
@@ -16,15 +15,16 @@ import io.github.libxposed.service.IXposedService
 import java.io.File
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
-import org.commposed.ipc.HotReloadOutcome
-import org.commposed.ipc.LoadedModule
-import org.commposed.util.Log
 import org.commposed.impl.CommPosedContext
 import org.commposed.impl.CommPosedLifecycleManager
 import org.commposed.impl.hooks.CommPosedHookBuilder
 import org.commposed.impl.utils.CommPosedModuleClassLoader
+import org.commposed.ipc.HotReloadOutcome
+import org.commposed.ipc.LoadedModule
 import org.commposed.nativebridge.NativeAPI
+import org.commposed.util.Log
 
 /**
  * Responsible for loading modules into the target process. Handles ClassLoader isolation and
@@ -39,10 +39,11 @@ object CommPosedModuleManager {
     /** Both attach and late system-server injection enter here, exactly once. */
     fun loadModules(activityThread: ActivityThread, isSystemServer: Boolean) {
         if (!modulesLoaded.compareAndSet(false, true)) return
-        val packages = ActivityThread::class.java.getDeclaredField("mPackages").run {
-            isAccessible = true
-            get(activityThread) as ArrayMap<*, *>
-        }
+        val packages =
+            ActivityThread::class.java.getDeclaredField("mPackages").run {
+                isAccessible = true
+                get(activityThread) as ArrayMap<*, *>
+            }
         CommPosedServiceClient.getModules().forEach { module ->
             if (loadModule(module, isSystemServer, CommPosedServiceClient.processName)) {
                 packages.remove(module.packageName)
@@ -71,13 +72,15 @@ object CommPosedModuleManager {
     private val reloadLocks = ConcurrentHashMap<String, ReentrantLock>()
 
     /** The class loader a loaded module runs in, or null if no generation is loaded for it. */
-    fun getModuleClassLoader(packageName: String): ClassLoader? = generations[packageName]?.classLoader
+    fun getModuleClassLoader(packageName: String): ClassLoader? =
+        generations[packageName]?.classLoader
 
     /** Packages of the modules currently loaded in this process. */
     fun loadedModulePackages(): Set<String> = generations.keys.toSet()
 
     /**
-     * Loads a module APK, instantiates its entry classes, and binds them to the CommPosed framework.
+     * Loads a module APK, instantiates its entry classes, and binds them to the CommPosed
+     * framework.
      */
     fun loadModule(module: LoadedModule, isSystemServer: Boolean, processName: String): Boolean {
         val (generation, entries) =
@@ -100,7 +103,8 @@ object CommPosedModuleManager {
         }
 
         // Native entry points are recorded by buildGeneration, which has to do it before the entry
-        // classes run. Recording them again here would put every library name in the list the dlopen
+        // classes run. Recording them again here would put every library name in the list the
+        // dlopen
         // hook walks twice over, and that list never shrinks.
 
         Log.d(TAG, "Loaded module ${module.packageName} successfully.")
@@ -123,9 +127,7 @@ object CommPosedModuleManager {
                 // stages a copy under a label we own for exactly this reason, and it has to come
                 // first, because findLibrary answers with the first candidate it can open.
                 if (isSystemServer) {
-                    module.code.nativeLibraryDir?.let {
-                        append(it).append(File.pathSeparator)
-                    }
+                    module.code.nativeLibraryDir?.let { append(it).append(File.pathSeparator) }
                 }
                 val abis =
                     if (Process.is64Bit()) Build.SUPPORTED_64_BIT_ABIS
@@ -143,7 +145,6 @@ object CommPosedModuleManager {
                     module.code.preLoadedDexes,
                     librarySearchPath,
                     initLoader,
-                    blockLegacyApi = module.code.targetApiVersion >= 102,
                 )
 
             // Security/Integrity Check: Ensure the module isn't bundling its own API classes
@@ -178,25 +179,25 @@ object CommPosedModuleManager {
             val entries = mutableListOf<XposedModule>()
             for (className in module.code.moduleClassNames) {
                 runCatching {
-                        val moduleClass = moduleClassLoader.loadClass(className)
-                        Log.v(TAG, "Loading class $moduleClass")
+                    val moduleClass = moduleClassLoader.loadClass(className)
+                    Log.v(TAG, "Loading class $moduleClass")
 
-                        if (!XposedModule::class.java.isAssignableFrom(moduleClass)) {
-                            Log.e(TAG, "Class does not extend XposedModule, skipping.")
-                            return@runCatching
-                        }
-
-                        val constructor = moduleClass.getDeclaredConstructor()
-                        constructor.isAccessible = true
-                        val moduleInstance = constructor.newInstance() as XposedModule
-
-                        // detach() is per entry: only the instance that calls it stops.
-                        moduleInstance.attachFramework(commposedContext) {
-                            CommPosedLifecycleManager.detach(moduleInstance)
-                        }
-
-                        entries.add(moduleInstance)
+                    if (!XposedModule::class.java.isAssignableFrom(moduleClass)) {
+                        Log.e(TAG, "Class does not extend XposedModule, skipping.")
+                        return@runCatching
                     }
+
+                    val constructor = moduleClass.getDeclaredConstructor()
+                    constructor.isAccessible = true
+                    val moduleInstance = constructor.newInstance() as XposedModule
+
+                    // detach() is per entry: only the instance that calls it stops.
+                    moduleInstance.attachFramework(commposedContext) {
+                        CommPosedLifecycleManager.detach(moduleInstance)
+                    }
+
+                    entries.add(moduleInstance)
+                }
                     .onFailure { e -> Log.e(TAG, "Failed to instantiate class $className", e) }
             }
 
@@ -214,7 +215,13 @@ object CommPosedModuleManager {
             }
 
             val generation =
-                Generation(moduleClassLoader, commposedContext, entries, isSystemServer, processName)
+                Generation(
+                    moduleClassLoader,
+                    commposedContext,
+                    entries,
+                    isSystemServer,
+                    processName,
+                )
             return generation to entries
         } catch (e: Throwable) {
             Log.e(TAG, "Fatal error loading module ${module.packageName}", e)
@@ -385,8 +392,7 @@ object CommPosedModuleManager {
     }
 
     private fun definedBy(clazz: Class<*>, classLoader: ClassLoader): Boolean {
-        var loader: ClassLoader? =
-            (if (clazz.isArray) clazz.componentType else clazz)?.classLoader
+        var loader: ClassLoader? = (if (clazz.isArray) clazz.componentType else clazz)?.classLoader
         while (loader != null) {
             if (loader === classLoader) return true
             loader = loader.parent

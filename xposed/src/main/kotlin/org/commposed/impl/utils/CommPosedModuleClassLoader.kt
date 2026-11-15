@@ -5,7 +5,6 @@ import android.os.SharedMemory
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
-import org.commposed.util.Log
 import androidx.annotation.RequiresApi
 import hidden.ByteBufferDexClassLoader
 import java.io.File
@@ -18,6 +17,7 @@ import java.util.jar.JarFile
 import java.util.stream.Collectors
 import java.util.zip.ZipEntry
 import org.commposed.nativebridge.HookBridge
+import org.commposed.util.Log
 
 /**
  * Custom ClassLoader for module execution. Utilizes in-memory DEX loading to prevent the need to
@@ -27,7 +27,6 @@ import org.commposed.nativebridge.HookBridge
 class CommPosedModuleClassLoader : ByteBufferDexClassLoader {
 
     private val apkPath: String
-    private val blockLegacyApi: Boolean
     private val nativeLibraryDirs = mutableListOf<File>()
 
     @RequiresApi(Build.VERSION_CODES.Q)
@@ -36,10 +35,8 @@ class CommPosedModuleClassLoader : ByteBufferDexClassLoader {
         librarySearchPath: String?,
         parent: ClassLoader?,
         apkPath: String,
-        blockLegacyApi: Boolean,
     ) : super(dexBuffers, librarySearchPath, parent) {
         this.apkPath = apkPath
-        this.blockLegacyApi = blockLegacyApi
         initNativeDirs(librarySearchPath)
     }
 
@@ -48,10 +45,8 @@ class CommPosedModuleClassLoader : ByteBufferDexClassLoader {
         parent: ClassLoader?,
         apkPath: String,
         librarySearchPath: String?,
-        blockLegacyApi: Boolean,
     ) : super(dexBuffers, parent) {
         this.apkPath = apkPath
-        this.blockLegacyApi = blockLegacyApi
         initNativeDirs(librarySearchPath)
     }
 
@@ -63,16 +58,6 @@ class CommPosedModuleClassLoader : ByteBufferDexClassLoader {
 
     @Throws(ClassNotFoundException::class)
     override fun loadClass(name: String, resolve: Boolean): Class<*> {
-        // API 102 forbids libxposed modules from calling the legacy de.robv APIs. This loader's
-        // parent is the framework's own loader, which carries the legacy bridge, so refusing to
-        // resolve those names here is what actually enforces it - reflective lookups against this
-        // loader included, since Class.forName and loadClass both funnel through this override.
-        if (blockLegacyApi && LEGACY_API_PREFIXES.any { name.startsWith(it) }) {
-            throw ClassNotFoundException(
-                "$name is unavailable to modules targeting Xposed API 102 or higher"
-            )
-        }
-
         findLoadedClass(name)?.let {
             return it
         }
@@ -146,43 +131,18 @@ class CommPosedModuleClassLoader : ByteBufferDexClassLoader {
     companion object {
         private const val TAG = "CommPosedModuleClassLoader"
         private const val ZIP_SEPARATOR = "!/"
-
-        /**
-         * What the legacy API is called *here*, which is not what it is called in source: the
-         * daemon rewrites `de.robv.android.xposed` in the framework dex and in every module dex
-         * when dex obfuscation is on, so the name a module asks this loader for is a different
-         * random string on every boot. Matching the literal package would leave the 102 rule
-         * unenforced on exactly the builds that have obfuscation turned on.
-         *
-         * Only that package is refused. `AndroidAppHelper` and the `XResources` family are rewritten
-         * by the same table and were once refused with it, but the interface names one package and
-         * gives modules targeting 102 no resource API to move to.
-         */
-        private val LEGACY_API_PREFIXES: Array<String> by lazy {
-            runCatching { HookBridge.legacyApiPrefixes() }
-                .onFailure { Log.w(TAG, "Cannot resolve the legacy API prefixes", it) }
-                .getOrElse { arrayOf("de.robv.android.xposed.") }
-        }
         private val SYSTEM_NATIVE_LIBRARY_DIRS = splitPaths(System.getProperty("java.library.path"))
 
-        private fun splitPaths(searchPath: String?): List<File> {
-            if (searchPath.isNullOrEmpty()) return emptyList()
-            return searchPath.split(File.pathSeparator).map { File(it) }
-        }
+        private fun splitPaths(searchPath: String?): List<File> =
+            searchPath?.split(File.pathSeparator)?.filter { it.isNotEmpty() }?.map(::File)
+                ?: emptyList()
 
-        /**
-         * Loads an APK into memory securely. Maps the provided [SharedMemory] instances into
-         * read-only [ByteBuffer]s and cleans up the memory file descriptors once the ClassLoader is
-         * fully instantiated.
-         */
         @JvmStatic
-        @JvmOverloads
         fun loadApk(
             apk: String,
             dexes: List<SharedMemory>,
             librarySearchPath: String,
             parent: ClassLoader?,
-            blockLegacyApi: Boolean = false,
         ): ClassLoader {
             val dexBuffers =
                 dexes
@@ -206,7 +166,6 @@ class CommPosedModuleClassLoader : ByteBufferDexClassLoader {
                         librarySearchPath,
                         parent,
                         apk,
-                        blockLegacyApi,
                     )
                 } else {
                     CommPosedModuleClassLoader(
@@ -214,7 +173,6 @@ class CommPosedModuleClassLoader : ByteBufferDexClassLoader {
                         parent,
                         apk,
                         librarySearchPath,
-                        blockLegacyApi,
                     )
                 }
 

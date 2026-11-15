@@ -1,9 +1,7 @@
 package org.commposed
 
 import android.content.pm.ApplicationInfo
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
+import io.github.libxposed.api.XposedInterface
 import org.commposed.util.Utils
 
 /**
@@ -13,18 +11,18 @@ import org.commposed.util.Utils
  * GrapheneOS splits DCL into three settings — memory, storage and WebView — and enforces each one
  * through *two* independent channels, both fed by the same `AswRestrict*DynCodeLoading` verdict:
  *
- *  1. **ART DexFile checks.** `DynCodeLoading.getAppBindFlags` reads the three settings, ships the
- *     bitmask to the app and arms `DexFile.enableDynCodeLoadingChecks`, which rejects the manager's
- *     transplanted `/proc/self/fd/N` DEX with a "DCL via storage" `SecurityException`.
- *  2. **Kernel `grapheneos_flags`.** `SELinuxFlags.get` turns the same settings into the
- *     `DENY_EXECMEM`/`DENY_EXECMOD`/… task flags, written to `/proc/self/attr/grapheneos_flags`
- *     during zygote specialization (writable only from the zygote context, so it cannot be undone
- *     later). With `DENY_EXECMEM` set, CommPlant/Dobby cannot allocate executable memory for its
- *     inline hook and the process aborts with `SIGSEGV` / `TSEC_FLAG_DENY_EXECMEM: op denied`.
+ * 1. **ART DexFile checks.** `DynCodeLoading.getAppBindFlags` reads the three settings, ships the
+ *    bitmask to the app and arms `DexFile.enableDynCodeLoadingChecks`, which rejects the manager's
+ *    transplanted `/proc/self/fd/N` DEX with a "DCL via storage" `SecurityException`.
+ * 2. **Kernel `grapheneos_flags`.** `SELinuxFlags.get` turns the same settings into the
+ *    `DENY_EXECMEM`/`DENY_EXECMOD`/… task flags, written to `/proc/self/attr/grapheneos_flags`
+ *    during zygote specialization (writable only from the zygote context, so it cannot be undone
+ *    later). With `DENY_EXECMEM` set, CommPlant/Dobby cannot allocate executable memory for its
+ *    inline hook and the process aborts with `SIGSEGV` / `TSEC_FLAG_DENY_EXECMEM: op denied`.
  *
  * As the manager runs inside [BuildConfig.InjectedPackageName] (`com.android.shell`, a system app)
- * these verdicts are immutable and enabled. Clearing only channel 1 (e.g. zeroing `getAppBindFlags`)
- * lets the DEX load but leaves `DENY_EXECMEM` armed, so hooking still crashes.
+ * these verdicts are immutable and enabled. Clearing only channel 1 (e.g. zeroing
+ * `getAppBindFlags`) lets the DEX load but leaves `DENY_EXECMEM` armed, so hooking still crashes.
  *
  * Both channels call `AswRestrict*DynCodeLoading.I.get()`, which returns the immutable verdict when
  * `getImmutableValue` is non-null. Forcing that method to `false` for the manager host alone marks
@@ -43,30 +41,27 @@ object GrapheneDclHooker {
 
     @JvmStatic
     fun start() {
-        // Boolean getImmutableValue(Context, int userId, ApplicationInfo, GosPackageState, StateInfo)
+        // Boolean getImmutableValue(Context, int userId, ApplicationInfo, GosPackageState,
+        // StateInfo)
         // returns true (immutable, restricted) for every system app. Returning false instead marks
         // DCL as allowed for the manager host, so neither the DexFile checks nor the kernel
         // execmem/execmod flags derived from the same verdict are armed.
-        val exempt =
-            object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam<*>) {
-                    val appInfo = param.args.getOrNull(2) as? ApplicationInfo
-                    if (appInfo?.packageName == BuildConfig.InjectedPackageName) {
-                        param.result = false
-                    }
-                }
-            }
+        val exempt = XposedInterface.Hooker { chain ->
+            val result = chain.proceed()
+            val info = chain.args.getOrNull(2) as? ApplicationInfo
+            if (info?.packageName == BuildConfig.InjectedPackageName) false else result
+        }
 
         for (className in ASW_DCL_CLASSES) {
             val aswClass =
                 try {
-                    XposedHelpers.findClass(className, this.javaClass.classLoader)
-                } catch (_: XposedHelpers.ClassNotFoundError) {
+                    Class.forName(className, false, this.javaClass.classLoader)
+                } catch (_: ClassNotFoundException) {
                     return // Not GrapheneOS.
                 }
 
             try {
-                XposedBridge.hookAllMethods(aswClass, "getImmutableValue", exempt)
+                hookMethods(aswClass, "getImmutableValue", exempt)
             } catch (e: Throwable) {
                 Utils.logE("Failed to patch GrapheneOS DCL restriction ($className)", e)
             }

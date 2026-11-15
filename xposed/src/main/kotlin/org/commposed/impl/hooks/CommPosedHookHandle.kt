@@ -11,8 +11,8 @@ import org.commposed.nativebridge.HookBridge
  * What the process remembers about the hooks a module has installed.
  *
  * Keyed by module package name rather than by generation, because both things kept here have to
- * outlive one: an id exists so that new code can name a hook old code installed, and the handle list
- * handed to `onHotReloaded` is by definition the previous generation's.
+ * outlive one: an id exists so that new code can name a hook old code installed, and the handle
+ * list handed to `onHotReloaded` is by definition the previous generation's.
  */
 internal object CommPosedHookRegistry {
 
@@ -47,7 +47,9 @@ internal object CommPosedHookRegistry {
         byModule[moduleId]?.remove(handle)
     }
 
-    /** The hooks of [moduleId] that are still installed, for `HotReloadedParam#getOldHookHandles`. */
+    /**
+     * The hooks of [moduleId] that are still installed, for `HotReloadedParam#getOldHookHandles`.
+     */
     fun liveHandles(moduleId: String): List<HookHandle> =
         byModule[moduleId]?.filter { it.isLive } ?: emptyList()
 }
@@ -88,7 +90,7 @@ internal constructor(
                 if (!isLive) return
                 isLive = false
             }
-            HookBridge.unhookMethod(true, origin, record)
+            HookBridge.unhookMethod(origin, record)
             return
         }
         synchronized(CommPosedHookRegistry.lockOf(moduleId)) {
@@ -98,7 +100,7 @@ internal constructor(
             isLive = false
             record.id?.let { CommPosedHookRegistry.releaseId(moduleId, origin, it, this) }
             CommPosedHookRegistry.forget(moduleId, this)
-            HookBridge.unhookMethod(true, origin, record)
+            HookBridge.unhookMethod(origin, record)
         }
     }
 
@@ -120,14 +122,12 @@ internal constructor(
     }
 
     /**
-     * Puts [replacement] where this handle's record is and hands the registration to a fresh handle.
-     * Callers hold this module's lock, and [replacement] must carry this record's id.
+     * Puts [replacement] where this handle's record is and hands the registration to a fresh
+     * handle. Callers hold this module's lock, and [replacement] must carry this record's id.
      */
     internal fun swapLocked(replacement: CommPosedHookRecord): CommPosedHookHandle {
         val moduleId = checkNotNull(moduleId)
-        if (
-            !HookBridge.replaceCallback(true, origin, record, replacement, replacement.priority)
-        ) {
+        if (!HookBridge.replaceCallback(origin, record, replacement, replacement.priority)) {
             // The record was not where we left it, and nothing was changed, so whatever hook is
             // installed now stays installed.
             throw HookFailedError("Cannot replace the hook on $origin")

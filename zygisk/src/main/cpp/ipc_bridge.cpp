@@ -86,7 +86,7 @@ private:
 constexpr auto kBridgeServiceName = "activity"sv;
 
 // Transaction codes for specific actions.
-constexpr jint kBridgeTransactionCode = ('_' << 24) | ('V' << 16) | ('E' << 8) | 'C';
+constexpr jint kBridgeTransactionCode = ('_' << 24) | ('C' << 16) | ('P' << 8) | '2';
 constexpr jint kDexTransactionCode = ('_' << 24) | ('D' << 16) | ('E' << 8) | 'X';
 constexpr jint kObfuscationMapTransactionCode = ('_' << 24) | ('O' << 16) | ('B' << 8) | 'F';
 

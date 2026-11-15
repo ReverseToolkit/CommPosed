@@ -3,7 +3,6 @@ package org.commposed.daemon.data
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageParser
 import android.system.Os
-import org.commposed.util.Log
 import hidden.HiddenApiBridge
 import java.io.File
 import java.nio.file.Files
@@ -12,8 +11,6 @@ import java.nio.file.attribute.PosixFilePermissions
 import java.util.UUID
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
-import org.commposed.ipc.IManagerService
-import org.commposed.ipc.LoadedModule
 import org.commposed.daemon.BuildConfig
 import org.commposed.daemon.CommPosedDaemon
 import org.commposed.daemon.ipc.FrameworkService
@@ -23,6 +20,9 @@ import org.commposed.daemon.system.*
 import org.commposed.daemon.utils.InstallerVerifier
 import org.commposed.daemon.utils.applySqliteHelperWorkaround
 import org.commposed.daemon.utils.getRealUsers
+import org.commposed.ipc.IManagerService
+import org.commposed.ipc.LoadedModule
+import org.commposed.util.Log
 
 private const val TAG = "CommPosedConfigCache"
 
@@ -33,7 +33,6 @@ object ConfigCache {
   @Volatile
   var state = DaemonState()
     private set
-
 
   // Module package -> the packages it claims, for modules whose module.prop fixes the scope.
   // Absent means the module places no restriction on its scope.
@@ -91,20 +90,23 @@ object ConfigCache {
         if (uninstalled) null
         else
             runCatching {
-                  val info =
-                      packageManager?.getPackageInfoCompat(
-                          BuildConfig.DEFAULT_MANAGER_PACKAGE_NAME, 0, 0)
-                  val uid = info?.applicationInfo?.uid
-                  val installedApkPath = info?.applicationInfo?.sourceDir
-                  if (uid == null || installedApkPath == null) {
-                    Log.i(TAG, "Manager is not installed")
-                    return@runCatching null
-                  }
+              val info =
+                  packageManager?.getPackageInfoCompat(
+                      BuildConfig.DEFAULT_MANAGER_PACKAGE_NAME,
+                      0,
+                      0,
+                  )
+              val uid = info?.applicationInfo?.uid
+              val installedApkPath = info?.applicationInfo?.sourceDir
+              if (uid == null || installedApkPath == null) {
+                Log.i(TAG, "Manager is not installed")
+                return@runCatching null
+              }
 
-                  InstallerVerifier.verifyInstallerSignature(installedApkPath)
-                  Log.i(TAG, "Manager verified and found at UID: $uid")
-                  uid
-                }
+              InstallerVerifier.verifyInstallerSignature(installedApkPath)
+              Log.i(TAG, "Manager verified and found at UID: $uid")
+              uid
+            }
                 .getOrNull()
 
     synchronized(this) { state = state.copy(managerUid = resolved ?: -1) }
@@ -125,11 +127,10 @@ object ConfigCache {
     synchronized(this) { state = state.copy(miscPath = path) }
 
     runCatching {
-          val perms =
-              PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx--x--x"))
-          Files.createDirectories(state.miscPath!!, perms)
-          FileSystem.setSelinuxContextRecursive(state.miscPath!!, "u:object_r:comm_data:s0")
-        }
+      val perms = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx--x--x"))
+      Files.createDirectories(state.miscPath!!, perms)
+      FileSystem.setSelinuxContextRecursive(state.miscPath!!, "u:object_r:comm_data:s0")
+    }
         .onFailure { Log.e(TAG, "Failed to create misc directory", it) }
   }
 
@@ -186,7 +187,9 @@ object ConfigCache {
         // service would wipe the configuration of every module on the device.
         if (users.isEmpty()) {
           Log.w(
-              TAG, "No users available; skipping this rebuild rather than assuming nothing exists")
+              TAG,
+              "No users available; skipping this rebuild rather than assuming nothing exists",
+          )
           return
         }
         // Every user, not the first one that answers, because which users hold the module is what
@@ -239,13 +242,15 @@ object ConfigCache {
 
         val appInfo = pkgInfo.applicationInfo
 
-        if (oldModule != null &&
-            appInfo?.sourceDir != null &&
-            apkPath != null &&
-            oldModule.apkPath != null &&
-            FileSystem.toGlobalNamespace(apkPath).exists() &&
-            apkPath == oldModule.apkPath &&
-            File(appInfo.sourceDir).parent == File(apkPath).parent) {
+        if (
+            oldModule != null &&
+                appInfo?.sourceDir != null &&
+                apkPath != null &&
+                oldModule.apkPath != null &&
+                FileSystem.toGlobalNamespace(apkPath).exists() &&
+                apkPath == oldModule.apkPath &&
+                File(appInfo.sourceDir).parent == File(apkPath).parent
+        ) {
 
           // -1 is what `getModulesForSystemServer` leaves behind when it could not stat the
           // module's data directory before the package manager existed. This is the first point at
@@ -392,30 +397,6 @@ object ConfigCache {
         }
       }
 
-      // A legacy module reports being active by hooking a method in its own app, so it has to be
-      // in its own scope before it can say anything at all. The manager used to add that row on
-      // every save and hide it again on read; #796 dropped both halves, and every legacy module
-      // has reported itself inactive since (#816).
-      //
-      // Derived here rather than stored, so a configuration written by those builds needs no
-      // repair and nothing that replaces the scope table can drop it again. Legacy is the
-      // loader's own verdict, so a module built against API 101 keeps its own process to itself.
-      newModules.values
-          .filter { it.code?.legacy == true }
-          .forEach { module ->
-            // The users holding it, for the same reason as the self-scope above: the other users
-            // have no copy for the module to report itself active in.
-            moduleUsers[module.packageName].orEmpty().forEach { userId ->
-              val pkgInfo =
-                  packageManager?.getPackageInfoWithComponents(
-                      module.packageName, MATCH_ALL_FLAGS, userId) ?: return@forEach
-              val moduleUid = pkgInfo.applicationInfo?.uid ?: return@forEach
-              pkgInfo.fetchProcesses().forEach { processName ->
-                addToScope(processName, moduleUid, module)
-              }
-            }
-          }
-
       // --- ATOMIC STATE SWAP ---
       //
       // Against the *current* state, not against the copy taken at the top of this function. A
@@ -466,7 +447,7 @@ object ConfigCache {
   }
 
   fun getModuleByUid(uid: Int): LoadedModule? =
-      state.modules.values.firstOrNull { it.appId == uid % PER_USER_RANGE }
+      state.modules.values.firstOrNull { it.sourceType == 0 && it.appId == uid % PER_USER_RANGE }
 
   /**
    * A module's device-protected data directory, found by looking rather than by assuming user 0.
@@ -489,8 +470,14 @@ object ConfigCache {
 
   fun getModulesForSystemServer(): List<LoadedModule> {
     val modules = mutableListOf<LoadedModule>()
-    if (!android.os.SELinux.checkSELinuxAccess(
-        "u:r:system_server:s0", "u:r:system_server:s0", "process", "execmem")) {
+    if (
+        !android.os.SELinux.checkSELinuxAccess(
+            "u:r:system_server:s0",
+            "u:r:system_server:s0",
+            "process",
+            "execmem",
+        )
+    ) {
       Log.e(TAG, "Skipping system_server injection: sepolicy execmem denied")
       return modules
     }
@@ -498,64 +485,64 @@ object ConfigCache {
     val currentState = state
 
     ModuleDatabase.systemServerModuleRows().forEach { row ->
-          run {
-            val pkgName = row.packageName
-            // A row with no recorded path has never been resolved; the rebuild will fill it in,
-            // and injecting from a null path is not something to attempt in the meantime.
-            val apkPath = row.apkPath ?: return@forEach
+      run {
+        val pkgName = row.packageName
+        // A row with no recorded path has never been resolved; the rebuild will fill it in,
+        // and injecting from a null path is not something to attempt in the meantime.
+        val apkPath = row.apkPath ?: return@forEach
 
-            val cached = currentState.modules[pkgName]
-            if (cached != null) {
-              stageNativeLibrariesFor(cached)
-              modules.add(cached)
-              return@forEach
-            }
-
-            val statPath =
-                resolveModuleDataDir(pkgName)
-                    ?: FileSystem.toGlobalNamespace("/data/user_de/0/$pkgName").absolutePath
-            val module =
-                LoadedModule().apply {
-                  packageName = pkgName
-                  this.apkPath = apkPath
-                  // An app id, matching what the rebuild stores, so it means the same thing
-                  // whichever user's directory answered above.
-                  appId =
-                      runCatching { Os.stat(statPath).st_uid % PER_USER_RANGE }.getOrDefault(-1)
-                  service = InjectedModuleService(pkgName)
-                }
-
-                runCatching {
-                  @Suppress("DEPRECATION")
-                  val pkg = PackageParser().parsePackage(File(apkPath), 0, false)
-                  // A raw parse carries no version; backfillLoadedVersions supplies it later.
-                  module.applicationInfo = pkg.applicationInfo
-                }
-                .onFailure {
-                  Log.w(TAG, "PackageParser failed for $apkPath, using fallback ApplicationInfo")
-                  module.applicationInfo = ApplicationInfo().apply { packageName = pkgName }
-                }
-
-            // Always apply the critical paths manually, even on fallback
-            module.applicationInfo?.apply {
-              sourceDir = apkPath
-              dataDir = statPath
-              deviceProtectedDataDir = statPath
-              HiddenApiBridge.ApplicationInfo_credentialProtectedDataDir(this, statPath)
-              processName = pkgName
-              uid = module.appId
-            }
-
-            FileSystem.loadModule(apkPath, state.isDexObfuscateEnabled).apkOrNull?.let {
-              module.code = it
-              stageNativeLibrariesFor(module)
-              modules.add(module)
-              // We intentionally don't mutate state.modules here. Cache update will catch it.
-            }
-          }
+        val cached = currentState.modules[pkgName]
+        if (cached != null) {
+          stageNativeLibrariesFor(cached)
+          modules.add(cached)
+          return@forEach
         }
+
+        val statPath =
+            resolveModuleDataDir(pkgName)
+                ?: FileSystem.toGlobalNamespace("/data/user_de/0/$pkgName").absolutePath
+        val module =
+            LoadedModule().apply {
+              packageName = pkgName
+              this.apkPath = apkPath
+              // An app id, matching what the rebuild stores, so it means the same thing
+              // whichever user's directory answered above.
+              appId = runCatching { Os.stat(statPath).st_uid % PER_USER_RANGE }.getOrDefault(-1)
+              service = InjectedModuleService(pkgName)
+            }
+
+        runCatching {
+          @Suppress("DEPRECATION") val pkg = PackageParser().parsePackage(File(apkPath), 0, false)
+          // A raw parse carries no version; backfillLoadedVersions supplies it later.
+          module.applicationInfo = pkg.applicationInfo
+        }
+            .onFailure {
+              Log.w(TAG, "PackageParser failed for $apkPath, using fallback ApplicationInfo")
+              module.applicationInfo = ApplicationInfo().apply { packageName = pkgName }
+            }
+
+        // Always apply the critical paths manually, even on fallback
+        module.applicationInfo?.apply {
+          sourceDir = apkPath
+          dataDir = statPath
+          deviceProtectedDataDir = statPath
+          HiddenApiBridge.ApplicationInfo_credentialProtectedDataDir(this, statPath)
+          processName = pkgName
+          uid = module.appId
+        }
+
+        FileSystem.loadModule(apkPath, state.isDexObfuscateEnabled).apkOrNull?.let {
+          module.code = it
+          stageNativeLibrariesFor(module)
+          modules.add(module)
+          // We intentionally don't mutate state.modules here. Cache update will catch it.
+        }
+      }
+    }
     FileSystem.pruneStagedNativeLibraries(
-        state.miscPath, modules.mapTo(mutableSetOf()) { it.packageName })
+        state.miscPath,
+        modules.mapTo(mutableSetOf()) { it.packageName },
+    )
     return modules
   }
 
@@ -617,31 +604,31 @@ object ConfigCache {
     val module = state.modules[packageName]
     if (module != null && module.appId == uid % PER_USER_RANGE) {
       runCatching {
-            // Ensure the directory exists first
-            if (!Files.exists(path)) {
-              Files.createDirectories(path)
-            }
+        // Ensure the directory exists first
+        if (!Files.exists(path)) {
+          Files.createDirectories(path)
+        }
 
-            Files.walk(path).use { stream ->
-              stream.forEach { p ->
-                val pathStr = p.toString()
+        Files.walk(path).use { stream ->
+          stream.forEach { p ->
+            val pathStr = p.toString()
 
-                // Change Owner
-                Os.chown(pathStr, uid, uid)
+            // Change Owner
+            Os.chown(pathStr, uid, uid)
 
-                // Set Permissions using Octal
-                // Root folder must be word-readable for monitoring
-                val mode =
-                    when {
-                      p == path -> "755".toInt(8) // Root folder: 755
-                      Files.isDirectory(p) -> "711".toInt(8) // Sub-folders: 711
-                      else -> "744".toInt(8) // Files: 744
-                    }
+            // Set Permissions using Octal
+            // Root folder must be word-readable for monitoring
+            val mode =
+                when {
+                  p == path -> "755".toInt(8) // Root folder: 755
+                  Files.isDirectory(p) -> "711".toInt(8) // Sub-folders: 711
+                  else -> "744".toInt(8) // Files: 744
+                }
 
-                Os.chmod(pathStr, mode)
-              }
-            }
+            Os.chmod(pathStr, mode)
           }
+        }
+      }
           .onFailure { Log.e(TAG, "Failed to prepare prefs path: $path", it) }
     }
     return path.toString()

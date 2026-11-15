@@ -18,7 +18,7 @@ import org.commposed.util.Log
  */
 object BridgeService {
     private const val TRANSACTION_CODE =
-        ('_'.code shl 24) or ('V'.code shl 16) or ('E'.code shl 8) or 'C'.code
+        ('_'.code shl 24) or ('C'.code shl 16) or ('P'.code shl 8) or '2'.code
     private const val TAG = "CommPosedZygiskBridge"
 
     /** Actions supported by the manual IPC bridge. */
@@ -72,12 +72,12 @@ object BridgeService {
 
         // Provide the system context to the service so it can manage system-wide states
         runCatching {
-                val activityThread = ActivityThread.currentActivityThread()
-                val at = activityThread.applicationThread as android.app.IApplicationThread
-                val atBinder = at.asBinder()
-                val systemCtx = activityThread.systemContext
-                service?.dispatchSystemServerContext(atBinder, Context_getActivityToken(systemCtx))
-            }
+            val activityThread = ActivityThread.currentActivityThread()
+            val at = activityThread.applicationThread as android.app.IApplicationThread
+            val atBinder = at.asBinder()
+            val systemCtx = activityThread.systemContext
+            service?.dispatchSystemServerContext(atBinder, Context_getActivityToken(systemCtx))
+        }
             .onFailure { Log.e(TAG, "Failed to dispatch system context", it) }
 
         Log.i(TAG, "CommPosed daemin service binder linked.")
@@ -111,6 +111,7 @@ object BridgeService {
                             Binder.getCallingPid(),
                             processName,
                             heartBeat,
+                            2,
                         )
 
                     if (appService != null && reply != null) {

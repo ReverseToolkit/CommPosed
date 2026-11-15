@@ -11,9 +11,8 @@ import java.lang.reflect.Executable
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
-import org.commposed.util.Utils
-import org.commposed.impl.di.CommPosedBootstrap
 import org.commposed.nativebridge.HookBridge
+import org.commposed.util.Utils
 
 /**
  * Builder for configuring and registering hooks. [moduleId] scopes hook ids per module and is null
@@ -44,7 +43,9 @@ class CommPosedHookBuilder(
             throw IllegalArgumentException(
                 "$origin is abstract: it has no body to hook. Hook the concrete override instead."
             )
-        } else if (origin.declaringClass.classLoader == CommPosedHookBuilder::class.java.classLoader) {
+        } else if (
+            origin.declaringClass.classLoader == CommPosedHookBuilder::class.java.classLoader
+        ) {
             throw IllegalArgumentException(
                 "$origin belongs to CommPosed itself. Hooking the framework would hook the code running your hook."
             )
@@ -96,9 +97,11 @@ class CommPosedHookBuilder(
             // replacement carries this builder's priority and exception mode, because it is a new
             // hook - only the handle-based replaceHook is specified to inherit them.
             if (id != null) {
-                CommPosedHookRegistry.findId(moduleId, origin, id)?.takeIf { it.isLive }?.let {
-                    return it.swapLocked(record)
-                }
+                CommPosedHookRegistry.findId(moduleId, origin, id)
+                    ?.takeIf { it.isLive }
+                    ?.let {
+                        return it.swapLocked(record)
+                    }
             }
             return register(record, moduleId)
         }
@@ -116,7 +119,6 @@ class CommPosedHookBuilder(
     private fun register(record: CommPosedHookRecord, moduleId: String?): HookHandle {
         if (
             !HookBridge.hookMethod(
-                true,
                 origin,
                 CommPosedNativeHooker::class.java,
                 record.priority,
@@ -163,27 +165,14 @@ class CommPosedNativeHooker<T : Executable>(private val method: T) {
         val actualArgs = if (isStatic) args else args.sliceArray(1 until args.size)
 
         // Null means every hook was removed after this trampoline was entered.
-        val snapshots =
+        @Suppress("UNCHECKED_CAST")
+        val modernHooks =
             HookBridge.callbackSnapshot(CommPosedHookRecord::class.java, method)
+                as? Array<CommPosedHookRecord>
                 ?: return invokeOriginalSafely(thisObject, actualArgs)
-
-        @Suppress("UNCHECKED_CAST") val modernHooks = snapshots[0] as Array<CommPosedHookRecord>
-        val legacyHooks = snapshots[1]
-
-        // Fast path: No hooks active
-        if (modernHooks.isEmpty() && legacyHooks.isEmpty()) {
-            return invokeOriginalSafely(thisObject, actualArgs)
-        }
-
-        val terminal: (Any?, Array<Any?>) -> Any? = { tObj, tArgs ->
-            val delegate = CommPosedBootstrap.delegate
-            if (legacyHooks.isNotEmpty() && delegate != null) {
-                delegate.processLegacyHook(method, tObj, tArgs, legacyHooks) {
-                    invokeOriginalSafely(tObj, tArgs)
-                }
-            } else {
-                invokeOriginalSafely(tObj, tArgs)
-            }
+        if (modernHooks.isEmpty()) return invokeOriginalSafely(thisObject, actualArgs)
+        val terminal: (Any?, Array<Any?>) -> Any? = { receiver, arguments ->
+            invokeOriginalSafely(receiver, arguments)
         }
 
         val rootChain = CommPosedChain(method, thisObject, actualArgs, modernHooks, 0, terminal)

@@ -11,13 +11,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.telephony.TelephonyManager
-import org.commposed.util.Log
 import hidden.HiddenApiBridge
 import io.github.libxposed.service.IXposedScopeCallback
 import kotlinx.coroutines.launch
-import org.commposed.ipc.ScopeEntry
-import org.commposed.ipc.ICommPosedDaemon
-import org.commposed.ipc.IFrameworkService
 import org.commposed.daemon.data.ConfigCache
 import org.commposed.daemon.data.ModuleDatabase
 import org.commposed.daemon.data.PreferenceStore
@@ -26,6 +22,10 @@ import org.commposed.daemon.ipc.FrameworkService
 import org.commposed.daemon.ipc.ManagerService
 import org.commposed.daemon.ipc.ModuleAppService
 import org.commposed.daemon.system.*
+import org.commposed.ipc.ICommPosedDaemon
+import org.commposed.ipc.IFrameworkService
+import org.commposed.ipc.ScopeEntry
+import org.commposed.util.Log
 
 private const val TAG = "CommPosedService"
 
@@ -69,17 +69,20 @@ object CommPosedService : ICommPosedDaemon.Stub() {
       uid: Int,
       pid: Int,
       processName: String,
-      heartBeat: IBinder
+      heartBeat: IBinder,
+      runtimeProtocol: Int,
   ): IFrameworkService? {
-    if (Binder.getCallingUid() != 1000) {
+    if (runtimeProtocol != 2 || Binder.getCallingUid() != 1000) {
       Log.w(TAG, "Unauthorized attachProcess call")
       return null
     }
     if (FrameworkService.hasRegister(uid, pid)) return null
 
     val scope = ProcessScope(processName, uid)
-    if (!ManagerService.tryRegisterManagerProcess(pid, uid, processName) &&
-        ConfigCache.shouldSkipProcess(scope)) {
+    if (
+        !ManagerService.tryRegisterManagerProcess(pid, uid, processName) &&
+            ConfigCache.shouldSkipProcess(scope)
+    ) {
       Log.d(TAG, "Skipped $processName/$uid")
       return null
     }
@@ -100,7 +103,7 @@ object CommPosedService : ICommPosedDaemon.Stub() {
             extras: Bundle?,
             ordered: Boolean,
             sticky: Boolean,
-            sendingUser: Int
+            sendingUser: Int,
         ) {
           CommPosedDaemon.scope.launch {
             when (intent.action) {
@@ -116,15 +119,27 @@ object CommPosedService : ICommPosedDaemon.Stub() {
           // Critical for ordered broadcasts to avoid freezing the system queue
           if (!ordered && intent.action != Intent.ACTION_LOCKED_BOOT_COMPLETED) return
           runCatching {
-                val appThread = SystemContext.appThread
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                  activityManager?.finishReceiver(
-                      appThread?.asBinder(), resultCode, data, extras, false, intent.flags)
-                } else {
-                  activityManager?.finishReceiver(
-                      this, resultCode, data, extras, false, intent.flags)
-                }
-              }
+            val appThread = SystemContext.appThread
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+              activityManager?.finishReceiver(
+                  appThread?.asBinder(),
+                  resultCode,
+                  data,
+                  extras,
+                  false,
+                  intent.flags,
+              )
+            } else {
+              activityManager?.finishReceiver(
+                  this,
+                  resultCode,
+                  data,
+                  extras,
+                  false,
+                  intent.flags,
+              )
+            }
+          }
               .onFailure { Log.e(TAG, "finishReceiver failed", it) }
         }
       }
@@ -171,19 +186,44 @@ object CommPosedService : ICommPosedDaemon.Stub() {
 
     // userId = 0 => USER_SYSTEM
     activityManager?.registerReceiverCompat(
-        createReceiver(), configFilter, brickPerm, 0, notExported)
+        createReceiver(),
+        configFilter,
+        brickPerm,
+        0,
+        notExported,
+    )
     // userId = -1 => USER_ALL
     activityManager?.registerReceiverCompat(
-        createReceiver(), packageFilter, brickPerm, -1, notExported)
+        createReceiver(),
+        packageFilter,
+        brickPerm,
+        -1,
+        notExported,
+    )
     activityManager?.registerReceiverCompat(createReceiver(), uidFilter, brickPerm, -1, notExported)
     activityManager?.registerReceiverCompat(createReceiver(), bootFilter, brickPerm, 0, notExported)
 
     activityManager?.registerReceiverCompat(
-        createReceiver(), openManagerNoDataFilter, brickPerm, 0, notExported)
+        createReceiver(),
+        openManagerNoDataFilter,
+        brickPerm,
+        0,
+        notExported,
+    )
     activityManager?.registerReceiverCompat(
-        createReceiver(), openManagerDataFilter, brickPerm, 0, notExported)
+        createReceiver(),
+        openManagerDataFilter,
+        brickPerm,
+        0,
+        notExported,
+    )
     activityManager?.registerReceiverCompat(
-        createReceiver(), scopeFilter, brickPerm, 0, notExported)
+        createReceiver(),
+        scopeFilter,
+        brickPerm,
+        0,
+        notExported,
+    )
 
     // Only the secret dialer code needs to be exported so the phone app can trigger it
     activityManager?.registerReceiverCompat(
@@ -191,7 +231,8 @@ object CommPosedService : ICommPosedDaemon.Stub() {
         secretCodeFilter,
         "android.permission.CONTROL_INCALL_EXPERIENCE",
         0,
-        exported)
+        exported,
+    )
 
     // UID Observer
     val uidObserver =
@@ -220,7 +261,7 @@ object CommPosedService : ICommPosedDaemon.Stub() {
               uid: Int,
               procState: Int,
               procStateSeq: Long,
-              capability: Int
+              capability: Int,
           ) {}
 
           override fun onUidProcAdjChanged(uid: Int) {}
@@ -235,7 +276,11 @@ object CommPosedService : ICommPosedDaemon.Stub() {
             HiddenApiBridge.ActivityManager_UID_OBSERVER_CACHED()
 
     activityManager?.registerUidObserver(
-        uidObserver, which, HiddenApiBridge.ActivityManager_PROCESS_STATE_UNKNOWN(), "android")
+        uidObserver,
+        which,
+        HiddenApiBridge.ActivityManager_PROCESS_STATE_UNKNOWN(),
+        "android",
+    )
     Log.d(TAG, "Registered all OS Receivers and UID Observers")
   }
 
@@ -276,12 +321,11 @@ object CommPosedService : ICommPosedDaemon.Stub() {
 
     Log.d(TAG, "dispatchPackageChanged $action $moduleName [$uid]")
 
-    val appInfo =
-        moduleName?.let {
-          packageManager
-              ?.getPackageInfoCompat(it, MATCH_ALL_FLAGS or PackageManager.GET_META_DATA, 0)
-              ?.applicationInfo
-        }
+    val appInfo = moduleName?.let {
+      packageManager
+          ?.getPackageInfoCompat(it, MATCH_ALL_FLAGS or PackageManager.GET_META_DATA, 0)
+          ?.applicationInfo
+    }
     var isXposedModule =
         appInfo != null &&
             (appInfo.metaData?.containsKey("xposedminversion") == true ||
@@ -331,7 +375,10 @@ object CommPosedService : ICommPosedDaemon.Stub() {
           // Update the database with the new APK path if it's an Xposed module
           isXposedModule =
               ModuleDatabase.updateModuleApkPath(
-                  moduleName, ConfigCache.getModuleApkPath(appInfo), false)
+                  moduleName,
+                  ConfigCache.getModuleApkPath(appInfo),
+                  false,
+              )
         } else {
           // If not a module, but it's an app some module targets, the cache has to be rebuilt so
           // that the target is resolved again.
@@ -348,14 +395,18 @@ object CommPosedService : ICommPosedDaemon.Stub() {
           //
           // The uid test is kept behind it for the rows no scope table holds: a module in its own
           // scope, and the self-scope a legacy module gets derived rather than stored.
-          if ((moduleName != null && ModuleDatabase.isEnabledScopeTarget(moduleName)) ||
-              ConfigCache.state.scopes.keys.any { it.uid == uid }) {
+          if (
+              (moduleName != null && ModuleDatabase.isEnabledScopeTarget(moduleName)) ||
+                  ConfigCache.state.scopes.keys.any { it.uid == uid }
+          ) {
             ConfigCache.requestCacheUpdate()
           }
 
-          if (action == Intent.ACTION_PACKAGE_ADDED &&
-              !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false) &&
-              moduleName != null) {
+          if (
+              action == Intent.ACTION_PACKAGE_ADDED &&
+                  !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false) &&
+                  moduleName != null
+          ) {
 
             // Only the modules auto-including in the user this app arrived in. Asked without
             // one, an app installed in a work profile landed in the scope of a module configured
@@ -452,7 +503,8 @@ object CommPosedService : ICommPosedDaemon.Stub() {
       Log.d(
           TAG,
           "Ignoring $action of ${scopePackageNames.joinToString()} for $packageName:" +
-              " already answered")
+              " already answered",
+      )
       return
     }
 
@@ -468,102 +520,104 @@ object CommPosedService : ICommPosedDaemon.Stub() {
     // callback below, and that is caught where it is made.
     val iCallback = IXposedScopeCallback.Stub.asInterface(callbackBinder)
     runCatching {
-          // Answered before the requested package is looked up at all, because "never ask again" is
-          // a decision about the *module* and not about the package this particular prompt happened
-          // to name. It used to sit in the when below, under the lookup, so a prompt naming a
-          // package that no longer resolves — uninstalled or disabled while the prompt was up,
-          // hidden by a profile owner, or never installed for this user — returned at "Package not
-          // found" and never reached blockScopeRequests: the user said stop asking, the prompt came
-          // down, and the module was free to ask again a second later.
-          if (action == "block") {
-            blockScopeRequests(packageName)
-            // The preference only stops the *next* request. A module that asked three times has a
-            // prompt up for each, so without this the user says "never ask again" and is left
-            // looking at two more questions, both still approvable. Each withdrawn request is
-            // answered in its own right, because each of them was asked in its own right.
-            NotificationManager.withdrawScopeRequests(packageName).forEach { pending ->
-              runCatching { pending.onScopeRequestFailed("Request blocked by configuration") }
-            }
-            // Last, and caught, because this is the only call here that reaches into the module's
-            // process: it may be gone by now, and neither the preference write nor the withdrawal
-            // above must be lost to a dead binder. They can fail in their own ways — the write goes
-            // through a SQLite transaction — which is why the whole branch runs inside runCatching
-            // as well.
-            runCatching { iCallback.onScopeRequestFailed("Request blocked by configuration") }
+      // Answered before the requested package is looked up at all, because "never ask again" is
+      // a decision about the *module* and not about the package this particular prompt happened
+      // to name. It used to sit in the when below, under the lookup, so a prompt naming a
+      // package that no longer resolves — uninstalled or disabled while the prompt was up,
+      // hidden by a profile owner, or never installed for this user — returned at "Package not
+      // found" and never reached blockScopeRequests: the user said stop asking, the prompt came
+      // down, and the module was free to ask again a second later.
+      if (action == "block") {
+        blockScopeRequests(packageName)
+        // The preference only stops the *next* request. A module that asked three times has a
+        // prompt up for each, so without this the user says "never ask again" and is left
+        // looking at two more questions, both still approvable. Each withdrawn request is
+        // answered in its own right, because each of them was asked in its own right.
+        NotificationManager.withdrawScopeRequests(packageName).forEach { pending ->
+          runCatching { pending.onScopeRequestFailed("Request blocked by configuration") }
+        }
+        // Last, and caught, because this is the only call here that reaches into the module's
+        // process: it may be gone by now, and neither the preference write nor the withdrawal
+        // above must be lost to a dead binder. They can fail in their own ways — the write goes
+        // through a SQLite transaction — which is why the whole branch runs inside runCatching
+        // as well.
+        runCatching { iCallback.onScopeRequestFailed("Request blocked by configuration") }
+        return@runCatching
+      }
+
+      when (action) {
+        "approve" -> {
+          // "system" is the framework and not a package: it names system_server, which belongs
+          // to no package and resolves for nobody. The lookup below therefore came back null
+          // for every framework prompt, and the approval the user had just given was answered
+          // "Package not found" — the request was closed, its notification cancelled, and no
+          // row written. The normalisation to user 0 further down could never once have run.
+          //
+          // Package by package rather than all-or-nothing: the prompt may have been up for an
+          // hour and one of the packages it named can have been uninstalled in the meantime,
+          // which is no reason to throw away the user's answer about the rest.
+          //
+          // Only under "approve", because only an approval has to name something real. Deny
+          // and the timeout used to be refused here too, so dismissing a prompt for a package
+          // that had since been uninstalled told the module "Package not found" when what had
+          // actually happened was that the user turned it down.
+          val granted = scopePackageNames.filter {
+            it == "system" || packageManager?.getPackageInfoCompat(it, 0, userId) != null
+          }
+          if (granted.isEmpty()) {
+            // Logged, because until now this said nothing anywhere: the module was told
+            // "Package not found", the user was told nothing at all, and the daemon kept no
+            // record that the press had even arrived. The framework-scope failure above was
+            // invisible for exactly that reason.
+            Log.w(
+                TAG,
+                "None of ${scopePackageNames.joinToString()} resolve for user $userId;" +
+                    " refusing the scope request of $packageName",
+            )
+            // Leaving the whole function here skipped the cancel below, which used to be
+            // merely untidy and is now a prompt nobody can use: the request has been answered,
+            // so every later press of its buttons is dropped. The request is over either way,
+            // so the notification goes with it.
+            iCallback.onScopeRequestFailed("Package not found")
             return@runCatching
           }
-
-          when (action) {
-            "approve" -> {
-              // "system" is the framework and not a package: it names system_server, which belongs
-              // to no package and resolves for nobody. The lookup below therefore came back null
-              // for every framework prompt, and the approval the user had just given was answered
-              // "Package not found" — the request was closed, its notification cancelled, and no
-              // row written. The normalisation to user 0 further down could never once have run.
-              //
-              // Package by package rather than all-or-nothing: the prompt may have been up for an
-              // hour and one of the packages it named can have been uninstalled in the meantime,
-              // which is no reason to throw away the user's answer about the rest.
-              //
-              // Only under "approve", because only an approval has to name something real. Deny
-              // and the timeout used to be refused here too, so dismissing a prompt for a package
-              // that had since been uninstalled told the module "Package not found" when what had
-              // actually happened was that the user turned it down.
-              val granted =
-                  scopePackageNames.filter {
-                    it == "system" || packageManager?.getPackageInfoCompat(it, 0, userId) != null
-                  }
-              if (granted.isEmpty()) {
-                // Logged, because until now this said nothing anywhere: the module was told
-                // "Package not found", the user was told nothing at all, and the daemon kept no
-                // record that the press had even arrived. The framework-scope failure above was
-                // invisible for exactly that reason.
-                Log.w(
-                    TAG,
-                    "None of ${scopePackageNames.joinToString()} resolve for user $userId;" +
-                        " refusing the scope request of $packageName")
-                // Leaving the whole function here skipped the cancel below, which used to be
-                // merely untidy and is now a prompt nobody can use: the request has been answered,
-                // so every later press of its buttons is dropped. The request is over either way,
-                // so the notification goes with it.
-                iCallback.onScopeRequestFailed("Package not found")
-                return@runCatching
-              }
-              val scopes = ModuleDatabase.getModuleScope(packageName) ?: mutableListOf()
-              var added = false
-              granted.forEach { scopePackageName ->
-                // Compared against where the row will land, not against the user who asked: the
-                // framework is stored under user 0 whoever requested it, so for "system" this test
-                // never matched and every approval appended a duplicate and rewrote the whole
-                // table.
-                val storedUserId = if (scopePackageName == "system") 0 else userId
-                val present =
-                    scopes.any { it.packageName == scopePackageName && it.userId == storedUserId }
-                if (!present) {
-                  scopes.add(
-                      ScopeEntry().apply {
-                        this.packageName = scopePackageName
-                        this.userId = storedUserId
-                      })
-                  added = true
-                }
-              }
-              // One write for the whole prompt, and none at all when the user approved what the
-              // module already had. `setModuleScope` replaces the module's rows wholesale and
-              // enables the module on the way through, so writing per package would rewrite the
-              // table once per package — leaving a window after each in which the scope is only
-              // partly what was agreed to — and writing unconditionally would let a module enable
-              // itself by asking again for what it has.
-              if (added) ModuleDatabase.setModuleScope(packageName, scopes)
-              Log.i(TAG, "Approved ${granted.joinToString()} for $packageName on user $userId")
-              // The packages that were granted, which is what the list in this callback is for. A
-              // module comparing it against what it asked for can see what it did not get.
-              iCallback.onScopeRequestApproved(granted)
+          val scopes = ModuleDatabase.getModuleScope(packageName) ?: mutableListOf()
+          var added = false
+          granted.forEach { scopePackageName ->
+            // Compared against where the row will land, not against the user who asked: the
+            // framework is stored under user 0 whoever requested it, so for "system" this test
+            // never matched and every approval appended a duplicate and rewrote the whole
+            // table.
+            val storedUserId = if (scopePackageName == "system") 0 else userId
+            val present = scopes.any {
+              it.packageName == scopePackageName && it.userId == storedUserId
             }
-            "deny" -> iCallback.onScopeRequestFailed("Request denied by user")
-            "delete" -> iCallback.onScopeRequestFailed("Request timeout")
+            if (!present) {
+              scopes.add(
+                  ScopeEntry().apply {
+                    this.packageName = scopePackageName
+                    this.userId = storedUserId
+                  }
+              )
+              added = true
+            }
           }
+          // One write for the whole prompt, and none at all when the user approved what the
+          // module already had. `setModuleScope` replaces the module's rows wholesale and
+          // enables the module on the way through, so writing per package would rewrite the
+          // table once per package — leaving a window after each in which the scope is only
+          // partly what was agreed to — and writing unconditionally would let a module enable
+          // itself by asking again for what it has.
+          if (added) ModuleDatabase.setModuleScope(packageName, scopes)
+          Log.i(TAG, "Approved ${granted.joinToString()} for $packageName on user $userId")
+          // The packages that were granted, which is what the list in this callback is for. A
+          // module comparing it against what it asked for can see what it did not get.
+          iCallback.onScopeRequestApproved(granted)
         }
+        "deny" -> iCallback.onScopeRequestFailed("Request denied by user")
+        "delete" -> iCallback.onScopeRequestFailed("Request timeout")
+      }
+    }
         // onScopeRequestFailed declares @NonNull, and Throwable.message is frequently null.
         .onFailure { runCatching { iCallback.onScopeRequestFailed(it.message ?: it.toString()) } }
 
@@ -575,10 +629,10 @@ object CommPosedService : ICommPosedDaemon.Stub() {
   /**
    * The modules that may not ask for scope again.
    *
-   * Filed under "lspd" rather than under the module it names, because it records the user's decision
-   * about a module rather than that module's own configuration. That is also why uninstalling a
-   * module does not take it away — `deleteModulePrefs` deletes what is filed under the module's own
-   * name — and why [unblockScopeRequests] has to exist.
+   * Filed under "lspd" rather than under the module it names, because it records the user's
+   * decision about a module rather than that module's own configuration. That is also why
+   * uninstalling a module does not take it away — `deleteModulePrefs` deletes what is filed under
+   * the module's own name — and why [unblockScopeRequests] has to exist.
    */
   @Suppress("UNCHECKED_CAST")
   private fun blockedScopeRequests(): Set<String> =
@@ -587,7 +641,12 @@ object CommPosedService : ICommPosedDaemon.Stub() {
 
   private fun blockScopeRequests(packageName: String) {
     PreferenceStore.updateModulePref(
-        "lspd", 0, "config", "scope_request_blocked", blockedScopeRequests() + packageName)
+        "lspd",
+        0,
+        "config",
+        "scope_request_blocked",
+        blockedScopeRequests() + packageName,
+    )
   }
 
   /**
@@ -603,7 +662,12 @@ object CommPosedService : ICommPosedDaemon.Stub() {
     val blocked = blockedScopeRequests()
     if (packageName !in blocked) return
     PreferenceStore.updateModulePref(
-        "lspd", 0, "config", "scope_request_blocked", blocked - packageName)
+        "lspd",
+        0,
+        "config",
+        "scope_request_blocked",
+        blocked - packageName,
+    )
     Log.i(TAG, "$packageName was uninstalled; it may ask for scope again if it returns")
   }
 }

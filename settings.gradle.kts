@@ -20,12 +20,12 @@ rootProject.name = "CommPosed"
 
 include(
     ":daemon",
+    ":module-api",
     ":dex2oat",
     ":external:axml",
     ":external:apache",
     ":hiddenapi:stubs",
     ":hiddenapi:bridge",
-    ":legacy",
     ":manager",
     ":manager-ui",
     ":services:manager-service",

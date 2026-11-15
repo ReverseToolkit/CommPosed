@@ -9,6 +9,7 @@ package org.commposed.ipc;
  * injected process a second one of these for a module it has already loaded.</p>
  */
 parcelable ModuleCode {
+    @nullable String nativeLibraryRoot;
     /**
      * The module's dex files, mapped read-only. Consumed by the receiving process: it maps them
      * into a class loader and closes them, so a second generation needs a second set.
@@ -17,7 +18,7 @@ parcelable ModuleCode {
 
     /**
      * Fully qualified names of the module's Java entry classes, from
-     * {@code META-INF/xposed/java_init.list} (or {@code assets/xposed_init} for a legacy module).
+     * {@code META-INF/xposed/java_init.list}.
      *
      * <p>The API requires at least one, and specifies hot reload only for modules that declare
      * <b>exactly</b> one - a module with several has no single entry to hand the reload to, and
@@ -28,23 +29,7 @@ parcelable ModuleCode {
     /** Native libraries the module wants {@code native_init} called on, from native_init.list. */
     List<String> moduleLibraryNames;
 
-    /** True for a module selected by {@code assets/xposed_init} rather than by targetApiVersion. */
-    boolean legacy;
-
-    /**
-     * module.prop {@code targetApiVersion}, verbatim, or 0 when the key is absent or unparseable.
-     * A legacy module usually has none, but one that declares a value below 101 keeps it - {@link
-     * #legacy} is what says how the module is loaded, not this.
-     *
-     * <p>Carried into the process because one of API 102's rules is only enforceable there: a
-     * module targeting 102 or higher must not be able to resolve the legacy
-     * {@code de.robv.android.xposed} API, and {@link #legacy} is a boolean that cannot tell 101
-     * from 102.</p>
-     *
-     * <p>module.prop's {@code minApiVersion} is deliberately absent. The API puts that check on the
-     * module, through {@code XposedInterface#getApiVersion()}, and the manager reads module.prop
-     * itself for what it displays - a copy here would have no reader.</p>
-     */
+    /** Modern libxposed target API, used for version-dependent semantics. */
     int targetApiVersion;
 
     /**

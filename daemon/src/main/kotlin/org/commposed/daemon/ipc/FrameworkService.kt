@@ -5,26 +5,26 @@ import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.RemoteException
-import org.commposed.util.Log
 import io.github.libxposed.service.HookedProcess
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import org.commposed.ipc.LoadedModule
-import org.commposed.ipc.IProcessChannel
-import org.commposed.ipc.IFrameworkService
 import org.commposed.daemon.data.ConfigCache
 import org.commposed.daemon.data.FileSystem
 import org.commposed.daemon.system.FIRST_APPLICATION_UID
 import org.commposed.daemon.system.PER_USER_RANGE
 import org.commposed.daemon.utils.InstallerVerifier
 import org.commposed.daemon.utils.ObfuscationManager
+import org.commposed.ipc.IFrameworkService
+import org.commposed.ipc.IProcessChannel
+import org.commposed.ipc.LoadedModule
+import org.commposed.util.Log
 
 private const val TAG = "CommPosedFrameworkService"
 
 // Hardcoded transaction code from BridgeService
 const val BRIDGE_TRANSACTION_CODE =
-    ('_'.code shl 24) or ('V'.code shl 16) or ('E'.code shl 8) or 'C'.code
+    ('_'.code shl 24) or ('C'.code shl 16) or ('P'.code shl 8) or '2'.code
 const val DEX_TRANSACTION_CODE =
     ('_'.code shl 24) or ('D'.code shl 16) or ('E'.code shl 8) or 'X'.code
 const val OBFUSCATION_MAP_TRANSACTION_CODE =
@@ -110,11 +110,11 @@ object FrameworkService : IFrameworkService.Stub() {
    * processes. `ConfigCache` draws the same line when it decides where a module may be injected at
    * all; this is that boundary applied to reloading what is already there.
    *
-   * The carve-out is for the AID_* uids below [FIRST_APPLICATION_UID], and it has to be: a module in
-   * any user may take the framework into its scope, and `ModuleDatabase.setModuleScope` stores that
-   * row against user 0 whoever asked for it, because system_server is one process for the whole
-   * device. Nothing downstream can therefore tell which user requested it - so every user holding
-   * the module is equally entitled to the one generation loaded there.
+   * The carve-out is for the AID_* uids below [FIRST_APPLICATION_UID], and it has to be: a module
+   * in any user may take the framework into its scope, and `ModuleDatabase.setModuleScope` stores
+   * that row against user 0 whoever asked for it, because system_server is one process for the
+   * whole device. Nothing downstream can therefore tell which user requested it - so every user
+   * holding the module is equally entitled to the one generation loaded there.
    *
    * Not `uid < PER_USER_RANGE`, which is what this said first: that admits the whole of user 0,
    * every app process on a single-user device, and leaves the check doing nothing at all.
@@ -171,7 +171,8 @@ object FrameworkService : IFrameworkService.Stub() {
   }
 
   fun staleHotReloadTargets(modulePackageName: String): List<HotReloadTarget> {
-    val installedVersion = ConfigCache.state.modules[modulePackageName]?.versionCode ?: return emptyList()
+    val installedVersion =
+        ConfigCache.state.modules[modulePackageName]?.versionCode ?: return emptyList()
     return hotReloadTargets.values.filter {
       it.modulePackageName == modulePackageName &&
           it.hotReloadable &&
@@ -277,25 +278,20 @@ object FrameworkService : IFrameworkService.Stub() {
   }
 
   override fun getModules() =
-      getAllModules().filter { !it.code.legacy }.also { recordHotReloadTargets(ensureRegistered(), it) }
-
-  override fun getLegacyModules() = getAllModules().filter { it.code.legacy }
+      getAllModules().also { recordHotReloadTargets(ensureRegistered(), it) }
 
   override fun isLogMuted(): Boolean = !ManagerService.isVerboseLogEnabled()
-
-  override fun getPrefsPath(packageName: String): String {
-    val info = ensureRegistered()
-    return ConfigCache.getPrefsPath(packageName, info.key.uid)
-  }
 
   override fun openManagerApk(): ParcelFileDescriptor? {
     ensureRegistered()
     return runCatching {
-          // Verify the APK signature before serving it
-          InstallerVerifier.verifyInstallerSignature(FileSystem.managerApkPath.toString())
-          ParcelFileDescriptor.open(
-              FileSystem.managerApkPath.toFile(), ParcelFileDescriptor.MODE_READ_ONLY)
-        }
+      // Verify the APK signature before serving it
+      InstallerVerifier.verifyInstallerSignature(FileSystem.managerApkPath.toString())
+      ParcelFileDescriptor.open(
+          FileSystem.managerApkPath.toFile(),
+          ParcelFileDescriptor.MODE_READ_ONLY,
+      )
+    }
         .onFailure { Log.e(TAG, "Failed to open or verify manager APK", it) }
         .getOrNull()
   }
@@ -305,7 +301,8 @@ object FrameworkService : IFrameworkService.Stub() {
     val pid = info.key.pid
     val uid = info.key.uid
     // postStartManager compares the caller against the pid the daemon launched the manager into,
-    // so this reports a decision already taken rather than making one. It is its own call because it
+    // so this reports a decision already taken rather than making one. It is its own call because
+    // it
     // answers a different question from the one that opens the APK, not because it costs anything.
     if (!ManagerService.postStartManager(pid) && !ConfigCache.isManager(uid)) return null
     return ManagerService.obtainManagerBinder(info.heartBeat, pid, uid)
