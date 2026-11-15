@@ -30,6 +30,8 @@ class ZipModulesViewModel(private val saved: SavedStateHandle) : ViewModel() {
     private val daemon = ServiceLocator.daemon
     private val _modules = MutableStateFlow<List<ZipModuleInfo>>(emptyList())
     val modules = _modules.asStateFlow()
+    private val _loading = MutableStateFlow(true)
+    val loading = _loading.asStateFlow()
     private val _task = MutableStateFlow<ZipModuleInstallTask?>(null)
     val task = _task.asStateFlow()
     private val _copying = MutableStateFlow(false)
@@ -56,6 +58,7 @@ class ZipModulesViewModel(private val saved: SavedStateHandle) : ViewModel() {
             .getZipModules()
             .onSuccess { _modules.value = it }
             .onFailure { _error.value = it.message }
+        _loading.value = false
     }
 
     private suspend fun pollTask() {

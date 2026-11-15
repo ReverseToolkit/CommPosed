@@ -51,4 +51,18 @@
     <string name="zip_native_note">Contains native libraries. Updates require a target process restart.</string>
     <string name="zip_api">libxposed API: minimum %1$d, target %2$d</string>
     <string name="zip_declared_scope">Declared targets: %1$s</string>
+    <string name="zip_copying">Copying module archive…</string>
+    <string name="zip_user">User: %1$s</string>
+    <string name="zip_enabled_module">Enable %1$s</string>
+    <string name="zip_enable">Enable module</string>
+    <string name="zip_enabled">Enabled</string>
+    <string name="zip_load_error">Load failed</string>
+    <string name="zip_preparing">Preparing</string>
+    <string name="zip_author">By %1$s</string>
+    <string name="zip_process_id">PID %1$d · UID %2$d</string>
+    <string name="zip_usage_loading">Reading…</string>
+    <string name="zip_choose_host">Choose a specific host</string>
+    <string name="zip_host_package">Host package name</string>
+    <string name="zip_technical">Technical information</string>
+    <string name="zip_published_revision">Published revision: %1$s</string>
 </resources>

@@ -51,4 +51,18 @@
     <string name="zip_native_note">包含原生库，更新后需要重启目标进程。</string>
     <string name="zip_api">libxposed API：最低 %1$d，目标 %2$d</string>
     <string name="zip_declared_scope">声明的目标：%1$s</string>
+    <string name="zip_copying">正在复制模块文件…</string>
+    <string name="zip_user">用户：%1$s</string>
+    <string name="zip_enabled_module">启用 %1$s</string>
+    <string name="zip_enable">启用模块</string>
+    <string name="zip_enabled">已启用</string>
+    <string name="zip_load_error">加载失败</string>
+    <string name="zip_preparing">准备中</string>
+    <string name="zip_author">作者：%1$s</string>
+    <string name="zip_process_id">PID %1$d · UID %2$d</string>
+    <string name="zip_usage_loading">正在读取…</string>
+    <string name="zip_choose_host">选择指定宿主</string>
+    <string name="zip_host_package">宿主包名</string>
+    <string name="zip_technical">技术信息</string>
+    <string name="zip_published_revision">已发布 revision：%1$s</string>
 </resources>
