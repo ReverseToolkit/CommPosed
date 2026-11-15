@@ -298,6 +298,22 @@ private class ModuleDataClient(private val service: IModuleDataService, private 
         }
     }
 
+    override fun leaseFile(path: String, durationMillis: Long): ModuleFileLease {
+        val result = request { service.leaseFile(area, path, durationMillis) }
+        val token = result.token!!
+        return object : ModuleFileLease() {
+            private var closed = false
+            override fun getPath() = result.exportedPath!!
+            override fun getExpiresAtMillis() = result.expiresAtMillis
+            @Synchronized
+            override fun close() {
+                if (closed) return
+                remoteFileCall { service.release(token) }
+                closed = true
+            }
+        }
+    }
+
     override fun delete(path: String, expectedVersion: String) {
         request { service.delete(area, path, expectedVersion) }
     }

@@ -1,5 +1,6 @@
 package org.commposed.daemon.data
 
+import android.system.Os
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.file.Files
@@ -33,13 +34,28 @@ object ModuleDataStore {
     var size: Long = 0,
   )
 
+  private data class Export(
+    val owner: String,
+    val moduleId: String,
+    val namespace: ModuleDatabase.DataNamespace,
+    val directory: Path,
+    val size: Long,
+    val deadline: Long,
+    val granted: () -> Boolean,
+  )
+
+  private val exports = mutableMapOf<String, Export>()
+  private var exportsInitialized = false
   private val reads = mutableMapOf<String, Lease>()
   private val writes = mutableMapOf<String, Lease>()
   private val maintenance = Executors.newSingleThreadScheduledExecutor()
 
   init {
     ZipModuleInstaller.privateDirectory(FileSystem.moduleDataPath)
-    synchronized(lock) { collectUnreferenced() }
+    synchronized(lock) {
+      if (ConfigCache.state.miscPath != null) exportRoot()
+      collectUnreferenced()
+    }
     maintenance.scheduleWithFixedDelay(
       {
         runCatching {
@@ -52,6 +68,9 @@ object ModuleDataStore {
       1,
       1,
       TimeUnit.MINUTES,
+    )
+    maintenance.scheduleWithFixedDelay(
+      { runCatching { synchronized(lock) { expire() } } }, 10, 10, TimeUnit.SECONDS,
     )
   }
 
@@ -97,6 +116,65 @@ object ModuleDataStore {
 
   private fun root(moduleId: String, ns: ModuleDatabase.DataNamespace): Path =
     FileSystem.moduleDataPath.resolve(moduleId).resolve(ns.user).resolve(ns.mid.toString())
+
+  private fun exportRoot(): Path {
+    val root = (ConfigCache.state.miscPath ?: ConfigCache.zipNativeBase().parent).resolve("module-exports")
+    if (!exportsInitialized) {
+      check(!Files.exists(root) || root.toFile().deleteRecursively()) { "Cannot clean old exports" }
+      Files.createDirectories(root)
+      Os.chmod(root.toString(), 457) // 0711: traversal only, no application enumeration.
+      FileSystem.setSelinuxContextRecursive(root, "u:object_r:comm_data:s0")
+      exportsInitialized = true
+    }
+    return root
+  }
+
+  private fun exportBytes(moduleId: String? = null, user: String? = null): Long =
+    exports.values.filter {
+      (moduleId == null || it.moduleId == moduleId) && (user == null || it.namespace.user == user)
+    }.sumOf { maxOf(4096L, ((it.size + 4095) / 4096) * 4096) }
+
+  internal fun leaseFile(
+    owner: String,
+    moduleId: String,
+    ns: ModuleDatabase.DataNamespace,
+    path: String,
+    uid: Int,
+    durationMillis: Long,
+    granted: () -> Boolean,
+  ): ModuleDataResult {
+    checkPath(path)
+    if (durationMillis !in 1000L..1_800_000L) fail(ModuleFileStatus.INVALID_RANGE)
+    if (exports.size >= 128 || exports.values.count { it.owner == owner } >= 16)
+      fail(ModuleFileStatus.BUSY)
+    val file = ModuleDatabase.dataFile(ns, path) ?: fail(ModuleFileStatus.NOT_FOUND)
+    val cost = maxOf(4096L, ((file.size + 4095) / 4096) * 4096)
+    val userRoot = FileSystem.moduleDataPath.resolve(moduleId).resolve(ns.user)
+    if (storageBytes(userRoot) + exportBytes(moduleId, ns.user) > USER_QUOTA - cost ||
+      storageBytes(FileSystem.moduleDataPath) + exportBytes() > GLOBAL_QUOTA - cost)
+      fail(ModuleFileStatus.QUOTA_EXCEEDED)
+    val token = UUID.randomUUID().toString()
+    val directory = Files.createDirectory(exportRoot().resolve(token))
+    val destination = directory.resolve(path.substringAfterLast('/'))
+    try {
+      Os.chmod(directory.toString(), 448) // 0700 while constructing.
+      Files.copy(blob(moduleId, file), destination)
+      Os.chown(destination.toString(), 0, uid)
+      Os.chmod(destination.toString(), 288) // 0440: root and the authenticated host UID.
+      FileSystem.setSelinuxContextRecursive(directory, "u:object_r:comm_data:s0")
+      Os.chown(directory.toString(), 0, uid)
+      Os.chmod(directory.toString(), 456) // 0710: host can traverse a known lease only.
+      exports[token] = Export(owner, moduleId, ns, directory, file.size,
+        System.nanoTime() + durationMillis * 1_000_000, granted)
+      return result(file = file, token = token).apply {
+        exportedPath = destination.toString()
+        expiresAtMillis = System.currentTimeMillis() + durationMillis
+      }
+    } catch (failure: Throwable) {
+      directory.toFile().deleteRecursively()
+      throw failure
+    }
+  }
 
   private fun namespaceRoot(moduleId: String, ns: ModuleDatabase.DataNamespace): Path =
     root(moduleId, ns)
@@ -197,8 +275,8 @@ object ModuleDataStore {
       fail(ModuleFileStatus.CONFLICT)
     val userRoot = FileSystem.moduleDataPath.resolve(moduleId).resolve(ns.user)
     if (
-      storageBytes(userRoot) > USER_QUOTA - 4096 ||
-        storageBytes(FileSystem.moduleDataPath) > GLOBAL_QUOTA - 4096
+      storageBytes(userRoot) + exportBytes(moduleId, ns.user) > USER_QUOTA - 4096 ||
+        storageBytes(FileSystem.moduleDataPath) + exportBytes() > GLOBAL_QUOTA - 4096
     )
       fail(ModuleFileStatus.QUOTA_EXCEEDED)
     val directory = namespaceRoot(moduleId, ns).resolve("staging")
@@ -224,8 +302,8 @@ object ModuleDataStore {
     val newCost = maxOf(4096L, ((lease.size + data.size + 4095) / 4096) * 4096)
     val extra = newCost - oldCost
     if (
-      storageBytes(userRoot) > USER_QUOTA - extra ||
-        storageBytes(FileSystem.moduleDataPath) > GLOBAL_QUOTA - extra
+      storageBytes(userRoot) + exportBytes(lease.moduleId, lease.namespace.user) > USER_QUOTA - extra ||
+        storageBytes(FileSystem.moduleDataPath) + exportBytes() > GLOBAL_QUOTA - extra
     )
       fail(ModuleFileStatus.QUOTA_EXCEEDED)
     RandomAccessFile(lease.blob.toFile(), "rw").use {
@@ -290,6 +368,10 @@ object ModuleDataStore {
   }
 
   internal fun release(owner: String, token: String) {
+    exports[token]?.takeIf { it.owner == owner }?.let {
+      check(!Files.exists(it.directory) || it.directory.toFile().deleteRecursively()) { "Cannot remove export" }
+      exports.remove(token)
+    }
     writes[token]
       ?.takeIf { it.owner == owner }
       ?.let {
@@ -307,7 +389,7 @@ object ModuleDataStore {
 
   fun releaseOwner(owner: String) =
     synchronized(lock) {
-      (reads.filterValues { it.owner == owner }.keys +
+      (exports.filterValues { it.owner == owner }.keys + reads.filterValues { it.owner == owner }.keys +
           writes.filterValues { it.owner == owner }.keys)
         .toList()
         .forEach { release(owner, it) }
@@ -320,6 +402,9 @@ object ModuleDataStore {
 
   private fun expire() {
     val now = System.nanoTime()
+    exports.filterValues { now >= it.deadline || !runCatching { it.granted() }.getOrDefault(false) }.keys.toList().forEach { token ->
+      exports[token]?.let { release(it.owner, token) }
+    }
     val expired =
       reads
         .filterValues {
@@ -352,6 +437,8 @@ object ModuleDataStore {
   fun removeUser(userId: Int) =
     synchronized(lock) {
       if (userId < 0) return@synchronized
+      exports.filterValues { it.namespace.user.startsWith("$userId-") }.toMap()
+        .forEach { (token, lease) -> release(lease.owner, token) }
       (reads + writes)
         .filterValues { it.namespace.user.startsWith("$userId-") }
         .forEach { (token, lease) -> release(lease.owner, token) }
@@ -378,7 +465,7 @@ object ModuleDataStore {
           users
             .filter { it.fileName.toString().startsWith("$userId-") }
             .mapToLong { storageBytes(it) }
-            .sum()
+            .sum() + exports.values.filter { it.moduleId == moduleId && it.namespace.user.startsWith("$userId-") }.sumOf { maxOf(4096L, ((it.size + 4095) / 4096) * 4096) }
         }
     }
 
@@ -388,6 +475,9 @@ object ModuleDataStore {
         ModuleDatabase.moduleRecord(moduleId)?.takeIf { it.source == 1 }
           ?: return@synchronized false
       if (userId < 0) return@synchronized false
+      exports.filterValues {
+        it.namespace.mid == record.mid && it.namespace.user.startsWith("$userId-")
+      }.toMap().forEach { (token, lease) -> release(lease.owner, token) }
       val affected =
         (reads + writes).filterValues {
           it.namespace.mid == record.mid && it.namespace.user.startsWith("$userId-")
@@ -400,6 +490,8 @@ object ModuleDataStore {
 
   fun removeModule(moduleId: String) =
     synchronized(lock) {
+      exports.filterValues { it.moduleId == moduleId }.toMap()
+        .forEach { (token, lease) -> release(lease.owner, token) }
       (reads + writes)
         .filterValues { it.moduleId == moduleId }
         .forEach { (token, lease) -> release(lease.owner, token) }

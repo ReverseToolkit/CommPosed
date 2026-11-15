@@ -71,6 +71,13 @@ class ModuleDataService(
     ModuleDataStore.delete(moduleId, ns(area), path, expectedVersion)
   }
 
+  override fun leaseFile(area: Int, path: String, durationMillis: Long) = request {
+    ModuleDataStore.leaseFile(owner, moduleId, ns(area), path, getCallingUid(), durationMillis) {
+      ModuleDatabase.moduleRecord(moduleId)?.mid == mid && isGranted() &&
+        ModuleDatabase.dataEpoch(mid, user) == epoch
+    }
+  }
+
   override fun release(token: String) {
     if (!authenticate()) throw SecurityException("Data capability belongs to another process")
     ModuleDataStore.execute { ModuleDataStore.release(owner, token) }

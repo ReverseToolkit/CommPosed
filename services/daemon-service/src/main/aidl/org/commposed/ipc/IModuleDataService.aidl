@@ -11,4 +11,5 @@ interface IModuleDataService {
     ModuleDataResult commit(String token);
     ModuleDataResult delete(int area, String path, String expectedVersion);
     void release(String token);
+    ModuleDataResult leaseFile(int area, String path, long durationMillis);
 }

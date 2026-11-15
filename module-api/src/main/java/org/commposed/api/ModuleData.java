@@ -13,4 +13,8 @@ public interface ModuleData {
     DataFileInfo writeBytes(String path, byte[] bytes, String expectedVersion) throws IOException;
     ModuleFileWriter beginWrite(String path, String expectedVersion) throws IOException;
     void delete(String path, String expectedVersion) throws IOException;
+    /** Export a fixed version for asynchronous host readers, for 1 second through 30 minutes.
+     * The framework owns the copy and charges it to storage quotas. Close when reading completes.
+     */
+    ModuleFileLease leaseFile(String path, long durationMillis) throws IOException;
 }

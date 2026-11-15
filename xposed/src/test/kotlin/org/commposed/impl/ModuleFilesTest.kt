@@ -9,6 +9,50 @@ import org.junit.Test
 
 class ModuleFilesTest {
     @Test
+    fun exportedCopiesReleaseOnceAndRetryFailedRelease() {
+        var releases = 0
+        var deny = false
+        val service = java.lang.reflect.Proxy.newProxyInstance(
+            org.commposed.ipc.IModuleDataService::class.java.classLoader,
+            arrayOf(org.commposed.ipc.IModuleDataService::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "leaseFile" -> {
+                    assertEquals(1, args!![0])
+                    assertEquals("media/image.png", args[1])
+                    assertEquals(60000L, args[2])
+                    org.commposed.ipc.ModuleDataResult().apply {
+                        status = if (deny) 7 else 0
+                        token = "lease"
+                        exportedPath = "/framework/temporary/image.png"
+                        expiresAtMillis = 1234
+                    }
+                }
+                "release" -> {
+                    assertEquals("lease", args!![0])
+                    releases++
+                    if (releases == 1) throw IllegalStateException("disconnected")
+                    null
+                }
+                else -> throw AssertionError("Unexpected call: ${method.name}")
+            }
+        } as org.commposed.ipc.IModuleDataService
+        val data = ModuleStorageClient(service).hostData()
+        val lease = data.leaseFile("media/image.png", 60000)
+        assertEquals("/framework/temporary/image.png", lease.path)
+        assertEquals(1234L, lease.expiresAtMillis)
+        assertEquals(0, releases)
+        assertThrows(IllegalStateException::class.java) { lease.close() }
+        lease.close()
+        lease.close()
+        assertEquals(2, releases)
+        deny = true
+        assertThrows(org.commposed.api.ModuleIOException::class.java) {
+            data.leaseFile("media/image.png", 60000)
+        }
+    }
+
+    @Test
     fun resourceUrlReportsLengthWithoutReadingContent() {
         var reads = 0
         var size = 17L
