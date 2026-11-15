@@ -184,8 +184,8 @@ class Database(context: Context? = FakeContext()) :
                 values.put("user_id", 0)
               }
               // ContentValues inserts do not quote column names, including our `group` key.
-              val entries = values.valueSet().toList()
-              val columns = entries.joinToString(",") { "`${it.key.replace("`", "``")}`" }
+              val entries = values.keySet().map { it to values[it] }
+              val columns = entries.joinToString(",") { "`${it.first.replace("`", "``")}`" }
               val placeholders = entries.joinToString(",") { "?" }
               db.compileStatement(
                       "INSERT OR IGNORE INTO `$table` ($columns) VALUES ($placeholders)"
@@ -195,7 +195,7 @@ class Database(context: Context? = FakeContext()) :
                       android.database.DatabaseUtils.bindObjectToProgram(
                           statement,
                           index + 1,
-                          entry.value,
+                          entry.second,
                       )
                     }
                     check(statement.executeInsert() != -1L || table == "scope") {
