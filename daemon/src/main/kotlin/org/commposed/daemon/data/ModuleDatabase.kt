@@ -132,6 +132,8 @@ object ModuleDatabase {
       minApiVersion = manifest.minApiVersion
       targetApiVersion = manifest.targetApiVersion
       staticScope = manifest.staticScope
+      nativeLibraries = manifest.hasNativeLibraries
+      loadFailure = ConfigCache.state.unloadable[manifest.id] ?: 0
       declaredScope = manifest.scope.toTypedArray()
       enabled = moduleRecord(manifest.id)?.enabled == true
       installedAt = version.createdAt

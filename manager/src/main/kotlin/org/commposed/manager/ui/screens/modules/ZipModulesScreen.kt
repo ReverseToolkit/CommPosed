@@ -155,6 +155,21 @@ fun ZipModulesScreen(viewModel: ZipModulesViewModel = viewModel()) {
                             "${next.name}\n${next.moduleId}\n${next.version} (${next.versionCode})"
                         )
                         Text(next.description)
+                        Text(
+                            stringResource(
+                                R.string.zip_api,
+                                next.minApiVersion,
+                                next.targetApiVersion,
+                            )
+                        )
+                        if (next.nativeLibraries) Text(stringResource(R.string.zip_native_note))
+                        if (next.declaredScope.isNotEmpty())
+                            Text(
+                                stringResource(
+                                    R.string.zip_declared_scope,
+                                    next.declaredScope.joinToString().take(512),
+                                )
+                            )
                         if (previous != null) {
                             Text(
                                 stringResource(
@@ -279,8 +294,13 @@ private fun ZipModuleDialog(
                     Text(stringResource(R.string.zip_revision, module.revision.take(12)))
                     Text(
                         stringResource(
-                            if (module.publishedRevision == module.revision) R.string.zip_published
-                            else R.string.zip_pending
+                            when {
+                                !module.enabled -> R.string.zip_disabled
+                                module.loadFailure != 0 -> R.string.zip_load_failed
+                                module.publishedRevision == module.revision ->
+                                    R.string.zip_published
+                                else -> R.string.zip_pending
+                            }
                         )
                     )
                     Row {
@@ -457,6 +477,8 @@ private fun ZipScopeDialog(
     var query by rememberSaveable { mutableStateOf("") }
     var ready by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    var include by remember { mutableStateOf(false) }
+    var includeReady by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val actions = rememberCoroutineScope()
     val context = LocalContext.current
@@ -469,6 +491,16 @@ private fun ZipScopeDialog(
         } catch (failure: Exception) {
             error = failure.message
         }
+    }
+    LaunchedEffect(module.moduleId, user) {
+        includeReady = false
+        ServiceLocator.daemon
+            .getIncludeNewApps(module.moduleId, user)
+            .onSuccess {
+                include = it
+                includeReady = true
+            }
+            .onFailure { error = it.message }
     }
     fun toggle(key: Pair<String, Int>) {
         selected = if (key in selected) selected - key else selected + key
@@ -504,6 +536,31 @@ private fun ZipScopeDialog(
         text = {
             Column {
                 UserPicker(users, user) { user = it }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        stringResource(R.string.zip_include_new),
+                        Modifier.weight(1f).padding(top = 12.dp),
+                    )
+                    Switch(
+                        checked = include,
+                        enabled = ready && includeReady && !saving && !module.staticScope,
+                        onCheckedChange = { value ->
+                            includeReady = false
+                            val targetUser = user
+                            actions.launch {
+                                val ok =
+                                    ServiceLocator.daemon
+                                        .setIncludeNewApps(module.moduleId, targetUser, value)
+                                        .getOrDefault(false)
+                                if (!ok) error = context.getString(R.string.zip_action_failed)
+                                if (user == targetUser) {
+                                    if (ok) include = value
+                                    includeReady = true
+                                }
+                            }
+                        },
+                    )
+                }
                 OutlinedTextField(
                     query,
                     { query = it },
@@ -545,7 +602,13 @@ private fun ZipScopeDialog(
                                 it.appName.contains(query, true) ||
                                 it.packageName.contains(query, true))
                     }
-                    items(visible, key = { it.packageName }) { app ->
+                    items(
+                        visible.sortedWith(
+                            compareByDescending<AppInfo> { it.packageName in module.declaredScope }
+                                .thenBy { it.appName.lowercase() }
+                        ),
+                        key = { it.packageName },
+                    ) { app ->
                         val key = app.packageName to app.userId
                         Row(
                             Modifier.fillMaxWidth().clickable(enabled = ready && !saving) {

@@ -635,6 +635,7 @@ class ModuleAppService(module: LoadedModule) : IXposedService.Stub() {
     var loadedVersion: Long? = null
     var loadedRevision: String? = null
     val accepting = java.util.concurrent.atomic.AtomicBoolean(true)
+    val responded = java.util.concurrent.atomic.AtomicBoolean(false)
     val answered = CountDownLatch(1)
     var outcome: HotReloadOutcome? = null
 
@@ -671,9 +672,17 @@ class ModuleAppService(module: LoadedModule) : IXposedService.Stub() {
             if (
               Binder.getCallingUid() != target.uid ||
                 Binder.getCallingPid() != target.pid ||
-                !accepting.compareAndSet(true, false)
+                !responded.compareAndSet(false, true)
             )
               return
+            if (result?.generationChanged == true)
+              FrameworkService.noteLoadedGeneration(
+                target,
+                attempt,
+                newModule.versionCode,
+                newModule.revision,
+              )
+            if (!accepting.compareAndSet(true, false)) return
             outcome = result
             answered.countDown()
           }

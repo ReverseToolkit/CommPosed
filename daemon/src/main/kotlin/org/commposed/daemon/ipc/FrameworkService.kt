@@ -251,6 +251,19 @@ object FrameworkService : IFrameworkService.Stub() {
       target.state.set(state)
     }
 
+  fun noteLoadedGeneration(
+    target: HotReloadTarget,
+    attempt: Long,
+    version: Long,
+    revision: String?,
+  ) =
+    synchronized(target) {
+      if (target.attempt == attempt) {
+        target.loadedVersionCode = version
+        target.loadedRevision = revision
+      }
+    }
+
   fun getHotReloadBinder(target: HotReloadTarget): IProcessChannel? =
     processes[ProcessKey(target.uid, target.pid)]?.hotReloadBinder
 
@@ -385,7 +398,6 @@ object FrameworkService : IFrameworkService.Stub() {
       apkPath = module.apkPath
       applicationInfo = module.applicationInfo
       service = module.service
-      code = ConfigCache.copyCode(module).also { ownedDelivery.get()?.add(it) }
       if (sourceType == 1) {
         resourceService = ModuleResourceService(packageName, revision!!, authenticate)
         dataService =
@@ -404,6 +416,7 @@ object FrameworkService : IFrameworkService.Stub() {
                   true)
           }
       }
+      code = ConfigCache.copyCode(module).also { ownedDelivery.get()?.add(it) }
     }
   }
 
@@ -422,13 +435,18 @@ object FrameworkService : IFrameworkService.Stub() {
   override fun getModules(): List<LoadedModule> {
     val info = ensureRegistered()
     val targets = targetPackages(info)
-    return getAllModules()
-      .mapNotNull { module ->
-        runCatching { prepareDelivery(info, module, targets) }
-          .onFailure { Log.e(TAG, "Cannot deliver ${module.packageName}", it) }
-          .getOrNull()
-      }
-      .also { recordHotReloadTargets(info, it) }
+    val candidates = getAllModules()
+    return try {
+      candidates
+        .mapNotNull { module ->
+          runCatching { prepareDelivery(info, module, targets) }
+            .onFailure { Log.e(TAG, "Cannot deliver ${module.packageName}", it) }
+            .getOrNull()
+        }
+        .also { recordHotReloadTargets(info, it) }
+    } finally {
+      ConfigCache.releaseUncachedCode(candidates)
+    }
   }
 
   override fun isLogMuted(): Boolean = !ManagerService.isVerboseLogEnabled()

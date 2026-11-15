@@ -45,4 +45,10 @@
     <string name="zip_search">Search applications</string>
     <string name="zip_static_scope">Only the module’s declared targets can be selected.</string>
     <string name="zip_system">System framework · device-wide</string>
+    <string name="zip_disabled">Disabled</string>
+    <string name="zip_load_failed">The framework could not load this generation. Check the module logs.</string>
+    <string name="zip_include_new">Include newly installed apps for this user</string>
+    <string name="zip_native_note">Contains native libraries. Updates require a target process restart.</string>
+    <string name="zip_api">libxposed API: minimum %1$d, target %2$d</string>
+    <string name="zip_declared_scope">Declared targets: %1$s</string>
 </resources>

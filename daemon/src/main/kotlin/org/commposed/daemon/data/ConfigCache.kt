@@ -172,317 +172,352 @@ object ConfigCache {
       val oldState = state
 
       val newModules = mutableMapOf<String, LoadedModule>()
-      val newStaticScopes = mutableMapOf<String, Set<String>>()
+      try {
+        val newStaticScopes = mutableMapOf<String, Set<String>>()
 
-      // Which users actually hold each module, which is what bounds where it may be injected.
-      //
-      // A module is one package and one APK for the whole device — Android has no way to hold two
-      // different builds under one package name — so the configuration keys it by package alone:
-      // one enabled flag, one scope set. What genuinely varies per user is whether that package is
-      // installed at all, and its uid and data directory when it is. This map is that dimension,
-      // and the scope expansion below refuses to cross it.
-      val moduleUsers = mutableMapOf<String, Set<Int>>()
-      // Deleted from the configuration: the package is not installed for any user, so what it was
-      // configured to do cannot mean anything.
-      val obsoleteModules = mutableSetOf<String>()
-      val obsoletePaths = mutableMapOf<String, String>()
-      // Kept in the configuration and reported: enabled, installed, and not loadable. The two
-      // used to be one set, so a module whose APK would not parse was quietly un-enabled — the
-      // user had asked for it, the switch went off by itself, and nothing said why.
-      val unloadable = mutableMapOf<String, Int>()
-
-      ModuleDatabase.enabledModuleRows().forEach { row ->
-        val pkgName = row.packageName
-        var apkPath = row.apkPath
-        if (pkgName == "lspd") return@forEach
-
-        val oldModule = oldState.modules[pkgName]
-        val record = ModuleDatabase.moduleRecord(pkgName)
-        if (record?.source == 1) {
-          val module =
-            if (oldModule?.revision == record.revision) oldModule
-            else ZipModuleRuntime.load(pkgName, state.isDexObfuscateEnabled)
-          if (module == null) unloadable[pkgName] = IManagerService.MODULE_LOAD_UNUSABLE
-          else {
-            newModules[pkgName] = module
-            moduleUsers[pkgName] =
-              userManager?.getRealUsers()?.mapTo(hashSetOf()) { it.id } ?: emptySet()
-            ModuleDatabase.zipModule(pkgName)
-              ?.manifest
-              ?.takeIf { it.staticScope }
-              ?.let { newStaticScopes[pkgName] = it.scope.toSet() }
-          }
-          return@forEach
-        }
-
-        var pkgInfo: android.content.pm.PackageInfo? = null
-        val users = userManager?.getRealUsers() ?: emptyList()
-        // No users means the question could not be asked, not that the answer is no. `getRealUsers`
-        // swallows a null binder and any failure of `IUserManager.getUsers` into an empty list, and
-        // an empty list here sends *every* enabled module down the not-installed path below — which
-        // deletes its row, its scope and its preferences. A transient failure to reach the user
-        // service would wipe the configuration of every module on the device.
-        if (users.isEmpty()) {
-          Log.w(
-            TAG,
-            "No users available; skipping this rebuild rather than assuming nothing exists",
-          )
-          return
-        }
-        // Every user, not the first one that answers, because which users hold the module is what
-        // keeps it out of a user that never installed it.
+        // Which users actually hold each module, which is what bounds where it may be injected.
         //
-        // Whether the query answered is not whether this user holds the package. [MATCH_ALL_FLAGS]
-        // carries MATCH_ANY_USER and MATCH_UNINSTALLED_PACKAGES, deliberately - answering for
-        // every user is what tells "no user has this any more", which deletes the configuration,
-        // from "not in this user", which must not. So asking about user 0 for a module only user
-        // 11 holds returns the package, and a boundary built on that admitted every user and
-        // enforced nothing.
-        //
-        // Nor is the uid in the answer a discriminator, which is the other thing it looks like: the
-        // ApplicationInfo is generated for the user that was *asked about*. Measured on a device,
-        // for a module held only by users 11 and 12, the three queries returned 10136, 1110136 and
-        // 1210136 - user 0 included, though user 0 does not have it.
-        //
-        // `isPackageAvailable` is the per-user installed state and answers correctly: false, true,
-        // true for the same module, and the exact inverse for one installed only for user 0. It is
-        // the same test the target resolution below has always used. Hidden counts as held, because
-        // a locked private space hides its apps without ceasing to hold them.
-        //
-        // A holder wins the ApplicationInfo, so the data directory the module is handed is one
-        // that exists; the lowest user id among them, so it stays put as other users come and go.
-        var anyPkgInfo: android.content.pm.PackageInfo? = null
-        for (user in users.sortedBy { it.id }) {
-          val info = packageManager?.getPackageInfoCompat(pkgName, MATCH_ALL_FLAGS, user.id)
-          if (info?.applicationInfo == null) continue
-          if (anyPkgInfo == null) anyPkgInfo = info
-          if (packageManager?.isPackageAvailable(pkgName, user.id, true) != true) continue
-          moduleUsers[pkgName] = moduleUsers[pkgName].orEmpty() + user.id
-          if (pkgInfo == null) pkgInfo = info
-        }
-        // Nothing held it, but something answered: still installed somewhere as far as the package
-        // manager is concerned, so it is not obsolete and must not have its configuration deleted.
-        if (pkgInfo == null) pkgInfo = anyPkgInfo
+        // A module is one package and one APK for the whole device — Android has no way to hold two
+        // different builds under one package name — so the configuration keys it by package alone:
+        // one enabled flag, one scope set. What genuinely varies per user is whether that package
+        // is
+        // installed at all, and its uid and data directory when it is. This map is that dimension,
+        // and the scope expansion below refuses to cross it.
+        val moduleUsers = mutableMapOf<String, Set<Int>>()
+        // Deleted from the configuration: the package is not installed for any user, so what it was
+        // configured to do cannot mean anything.
+        val obsoleteModules = mutableSetOf<String>()
+        val obsoletePaths = mutableMapOf<String, String>()
+        // Kept in the configuration and reported: enabled, installed, and not loadable. The two
+        // used to be one set, so a module whose APK would not parse was quietly un-enabled — the
+        // user had asked for it, the switch went off by itself, and nothing said why.
+        val unloadable = mutableMapOf<String, Int>()
 
-        // Gone, not broken. No user has this package any more, so the configuration for it is
-        // meaningless and is cleaned up. This is the only case that deletes anything.
-        //
-        // The rule belongs to modules alone, and the asymmetry with a *target* that no user holds
-        // is the point: a module that is not installed cannot be loaded into anything, while a
-        // target that is not installed is only a target that is not running. Its scope rows stay,
-        // and are what puts the module back when it returns — see the `scope` table's own note.
-        if (pkgInfo?.applicationInfo == null) {
-          Log.w(TAG, "Failed to find package info of $pkgName")
-          obsoleteModules.add(pkgName)
-          return@forEach
-        }
+        ModuleDatabase.enabledModuleRows().forEach { row ->
+          val pkgName = row.packageName
+          var apkPath = row.apkPath
+          if (pkgName == "lspd") return@forEach
 
-        val appInfo = pkgInfo.applicationInfo
-
-        if (
-          oldModule != null &&
-            appInfo?.sourceDir != null &&
-            apkPath != null &&
-            oldModule.apkPath != null &&
-            FileSystem.toGlobalNamespace(apkPath).exists() &&
-            apkPath == oldModule.apkPath &&
-            File(appInfo.sourceDir).parent == File(apkPath).parent
-        ) {
-
-          // -1 is what `getModulesForSystemServer` leaves behind when it could not stat the
-          // module's data directory before the package manager existed. This is the first point at
-          // which the real answer is available, so both halves of it are filled in — the appId as
-          // well as the ApplicationInfo, which is what identifies the module to itself.
-          if (oldModule.appId == -1) {
-            oldModule.applicationInfo = appInfo
-            oldModule.appId = appInfo.uid % PER_USER_RANGE
-          }
-          // This path skips re-reading the APK, so what the module claims has to be carried
-          // over; the new map replaces the old one wholesale and would otherwise lose it.
-          staticScopes[pkgName]?.let { newStaticScopes[pkgName] = it }
-          newModules[pkgName] = oldModule
-          return@forEach
-        }
-
-        val realApkPath = getModuleApkPath(appInfo!!)
-        if (realApkPath == null) {
-          // Installed, enabled, and not loadable. Deleting the row here would silently un-enable a
-          // module the user did enable, and they would find the switch off with no reason given.
-          // The configuration stands; what could not be done is recorded and reported instead.
-          Log.w(TAG, "Failed to find path of $pkgName")
-          unloadable[pkgName] = IManagerService.MODULE_LOAD_NO_APK
-          return@forEach
-        }
-        apkPath = realApkPath
-        obsoletePaths[pkgName] = realApkPath
-
-        FileSystem.readStaticScope(apkPath)?.let { newStaticScopes[pkgName] = it }
-
-        when (val loaded = FileSystem.loadModule(apkPath, state.isDexObfuscateEnabled)) {
-          is ModuleLoad.Loaded -> {
+          val oldModule = oldState.modules[pkgName]
+          val record = ModuleDatabase.moduleRecord(pkgName)
+          if (record?.source == 1) {
             val module =
-              LoadedModule().apply {
-                packageName = pkgName
-                this.apkPath = apkPath
-                // An app id, as the name says, not the uid it is read from. Every reader compares
-                // it against `someUid % PER_USER_RANGE`, and the raw uid only agreed with that
-                // while the ApplicationInfo came from user 0 — which it did by luck, user 0
-                // being first in the list and answering for packages it does not even hold.
-                // The resolution above now deliberately prefers a *holder*, so for a module only
-                // user 11 has this reads 1110136, and without the modulo the module would fail
-                // its own authentication in `ModuleAppService.ensureModule` against a caller's
-                // 10136 and never be sent its binder.
-                appId = appInfo.uid % PER_USER_RANGE
-                versionCode = pkgInfo.longVersionCode
-                applicationInfo = appInfo
-                service = oldModule?.service ?: InjectedModuleService(pkgName)
-                code = loaded.apk
-              }
-            newModules[pkgName] = module
+              if (oldModule?.revision == record.revision) oldModule
+              else ZipModuleRuntime.load(pkgName, state.isDexObfuscateEnabled)
+            if (module == null) unloadable[pkgName] = IManagerService.MODULE_LOAD_UNUSABLE
+            else {
+              newModules[pkgName] = module
+              moduleUsers[pkgName] =
+                userManager?.getRealUsers()?.mapTo(hashSetOf()) { it.id } ?: emptySet()
+              ModuleDatabase.zipModule(pkgName)
+                ?.manifest
+                ?.takeIf { it.staticScope }
+                ?.let { newStaticScopes[pkgName] = it.scope.toSet() }
+            }
+            return@forEach
           }
-          // As above: a module the framework will not load is broken, not unwanted.
+
+          var pkgInfo: android.content.pm.PackageInfo? = null
+          val users = userManager?.getRealUsers() ?: emptyList()
+          // No users means the question could not be asked, not that the answer is no.
+          // `getRealUsers`
+          // swallows a null binder and any failure of `IUserManager.getUsers` into an empty list,
+          // and
+          // an empty list here sends *every* enabled module down the not-installed path below —
+          // which
+          // deletes its row, its scope and its preferences. A transient failure to reach the user
+          // service would wipe the configuration of every module on the device.
+          if (users.isEmpty()) {
+            Log.w(
+              TAG,
+              "No users available; skipping this rebuild rather than assuming nothing exists",
+            )
+            return
+          }
+          // Every user, not the first one that answers, because which users hold the module is what
+          // keeps it out of a user that never installed it.
           //
-          // And of the reasons it will not load, one is not brokenness at all: a module built
-          // against libxposed API 100, which this framework refuses outright, is simply old and
-          // needs its author to rebuild it. That one the loader names, so it is passed on rather
-          // than reported as "the framework could not load it" alongside a zip that will not parse.
-          ModuleLoad.UnsupportedApi -> {
-            Log.w(TAG, "Could not load $pkgName: it targets libxposed API 100; skipping.")
-            unloadable[pkgName] = IManagerService.MODULE_LOAD_UNSUPPORTED_API
+          // Whether the query answered is not whether this user holds the package.
+          // [MATCH_ALL_FLAGS]
+          // carries MATCH_ANY_USER and MATCH_UNINSTALLED_PACKAGES, deliberately - answering for
+          // every user is what tells "no user has this any more", which deletes the configuration,
+          // from "not in this user", which must not. So asking about user 0 for a module only user
+          // 11 holds returns the package, and a boundary built on that admitted every user and
+          // enforced nothing.
+          //
+          // Nor is the uid in the answer a discriminator, which is the other thing it looks like:
+          // the
+          // ApplicationInfo is generated for the user that was *asked about*. Measured on a device,
+          // for a module held only by users 11 and 12, the three queries returned 10136, 1110136
+          // and
+          // 1210136 - user 0 included, though user 0 does not have it.
+          //
+          // `isPackageAvailable` is the per-user installed state and answers correctly: false,
+          // true,
+          // true for the same module, and the exact inverse for one installed only for user 0. It
+          // is
+          // the same test the target resolution below has always used. Hidden counts as held,
+          // because
+          // a locked private space hides its apps without ceasing to hold them.
+          //
+          // A holder wins the ApplicationInfo, so the data directory the module is handed is one
+          // that exists; the lowest user id among them, so it stays put as other users come and go.
+          var anyPkgInfo: android.content.pm.PackageInfo? = null
+          for (user in users.sortedBy { it.id }) {
+            val info = packageManager?.getPackageInfoCompat(pkgName, MATCH_ALL_FLAGS, user.id)
+            if (info?.applicationInfo == null) continue
+            if (anyPkgInfo == null) anyPkgInfo = info
+            if (packageManager?.isPackageAvailable(pkgName, user.id, true) != true) continue
+            moduleUsers[pkgName] = moduleUsers[pkgName].orEmpty() + user.id
+            if (pkgInfo == null) pkgInfo = info
           }
-          ModuleLoad.Unusable -> {
-            Log.w(TAG, "Could not load $pkgName; skipping.")
-            unloadable[pkgName] = IManagerService.MODULE_LOAD_UNUSABLE
+          // Nothing held it, but something answered: still installed somewhere as far as the
+          // package
+          // manager is concerned, so it is not obsolete and must not have its configuration
+          // deleted.
+          if (pkgInfo == null) pkgInfo = anyPkgInfo
+
+          // Gone, not broken. No user has this package any more, so the configuration for it is
+          // meaningless and is cleaned up. This is the only case that deletes anything.
+          //
+          // The rule belongs to modules alone, and the asymmetry with a *target* that no user holds
+          // is the point: a module that is not installed cannot be loaded into anything, while a
+          // target that is not installed is only a target that is not running. Its scope rows stay,
+          // and are what puts the module back when it returns — see the `scope` table's own note.
+          if (pkgInfo?.applicationInfo == null) {
+            Log.w(TAG, "Failed to find package info of $pkgName")
+            obsoleteModules.add(pkgName)
+            return@forEach
           }
-        }
-      }
 
-      if (packageManager?.asBinder()?.isBinderAlive == true) {
-        obsoleteModules.forEach { ModuleDatabase.removeModule(it) }
-        obsoletePaths.forEach { (pkg, path) -> ModuleDatabase.updateModuleApkPath(pkg, path, true) }
-      }
+          val appInfo = pkgInfo.applicationInfo
 
-      // Rows can predate the module declaring a fixed scope, or come from an older build that let
-      // them in. Dropping them here is what makes the scope actually fixed rather than merely
-      // unreachable through the manager, and it runs before the scope table is read below.
-      newStaticScopes.forEach { (modulePkg, claimed) ->
-        val dropped = ModuleDatabase.pruneScopeToClaimed(modulePkg, claimed)
-        if (dropped > 0) {
-          Log.i(TAG, "Dropped $dropped app(s) outside the static scope of $modulePkg")
-        }
-      }
+          if (
+            oldModule != null &&
+              appInfo?.sourceDir != null &&
+              apkPath != null &&
+              oldModule.apkPath != null &&
+              FileSystem.toGlobalNamespace(apkPath).exists() &&
+              apkPath == oldModule.apkPath &&
+              File(appInfo.sourceDir).parent == File(apkPath).parent
+          ) {
 
-      val newScopes = mutableMapOf<ProcessScope, MutableList<LoadedModule>>()
+            // -1 is what `getModulesForSystemServer` leaves behind when it could not stat the
+            // module's data directory before the package manager existed. This is the first point
+            // at
+            // which the real answer is available, so both halves of it are filled in — the appId as
+            // well as the ApplicationInfo, which is what identifies the module to itself.
+            if (oldModule.appId == -1) {
+              oldModule.applicationInfo = appInfo
+              oldModule.appId = appInfo.uid % PER_USER_RANGE
+            }
+            // This path skips re-reading the APK, so what the module claims has to be carried
+            // over; the new map replaces the old one wholesale and would otherwise lose it.
+            staticScopes[pkgName]?.let { newStaticScopes[pkgName] = it }
+            newModules[pkgName] = oldModule
+            return@forEach
+          }
 
-      // A module can reach the same process by more than one route: self rows in two users each
-      // propagate into the other's, and the scope derived below can name a process a row named as
-      // well. Twice in the list is twice loaded, so every insertion goes through here.
-      fun addToScope(processName: String, uid: Int, module: LoadedModule) {
-        val modules = newScopes.getOrPut(ProcessScope(processName, uid)) { mutableListOf() }
-        if (modules.none { it === module }) modules.add(module)
-      }
+          val realApkPath = getModuleApkPath(appInfo!!)
+          if (realApkPath == null) {
+            // Installed, enabled, and not loadable. Deleting the row here would silently un-enable
+            // a
+            // module the user did enable, and they would find the switch off with no reason given.
+            // The configuration stands; what could not be done is recorded and reported instead.
+            Log.w(TAG, "Failed to find path of $pkgName")
+            unloadable[pkgName] = IManagerService.MODULE_LOAD_NO_APK
+            return@forEach
+          }
+          apkPath = realApkPath
+          obsoletePaths[pkgName] = realApkPath
 
-      ModuleDatabase.enabledScopeRows().forEach { scopeRow ->
-        val appPkg = scopeRow.appPackage
-        val modPkg = scopeRow.modulePackage
-        val userId = scopeRow.userId
+          FileSystem.readStaticScope(apkPath)?.let { newStaticScopes[pkgName] = it }
 
-        val module = newModules[modPkg] ?: return@forEach
-        val holders = moduleUsers[modPkg].orEmpty()
-
-        if (appPkg == "system") {
-          // system_server is one process for the whole device and belongs to no user, so any user
-          // holding the module may hook it and the row is stored under user 0 whoever asked. It is
-          // the one target the boundary below does not apply to, because there is no second copy
-          // of it to keep a module out of.
-          if (holders.isNotEmpty()) addToScope("system_server", 1000, module)
-          return@forEach
-        }
-
-        // The user boundary. A row names one app instance, and reaching it means running the
-        // module's code in that user — so a user that never installed the module is not somewhere
-        // its rows may take it. A module held only by user 11 stays out of user 0's processes even
-        // when a row points at one.
-        //
-        // Nothing enforced this before. The row was expanded on the strength of the *target*
-        // resolving for that user, and the module followed wherever it pointed; a module installed
-        // for user 11 alone was observed loading into and hooking a user 0 app.
-        if (userId !in holders) return@forEach
-
-        val pkgInfo = packageManager?.getPackageInfoWithComponents(appPkg, MATCH_ALL_FLAGS, userId)
-        if (pkgInfo?.applicationInfo == null) return@forEach
-
-        val processNames = pkgInfo.fetchProcesses()
-        if (processNames.isEmpty()) return@forEach
-
-        val appUid = pkgInfo.applicationInfo!!.uid
-
-        for (processName in processNames) {
-          addToScope(processName, appUid, module)
-
-          // A module in its own scope hooks itself in every user that has it — the copies share
-          // one APK, so what one copy hooks in itself the others may expect too. Over the users
-          // holding the module rather than over every user on the device: a uid in a user without
-          // the package names no process that can ever start, so it was only ever dead weight.
-          if (modPkg == appPkg) {
-            val appId = appUid % PER_USER_RANGE
-            holders.forEach { holder ->
-              val moduleUid = holder * PER_USER_RANGE + appId
-              if (moduleUid != appUid) addToScope(processName, moduleUid, module)
+          when (val loaded = FileSystem.loadModule(apkPath, state.isDexObfuscateEnabled)) {
+            is ModuleLoad.Loaded -> {
+              val module =
+                LoadedModule().apply {
+                  packageName = pkgName
+                  this.apkPath = apkPath
+                  // An app id, as the name says, not the uid it is read from. Every reader compares
+                  // it against `someUid % PER_USER_RANGE`, and the raw uid only agreed with that
+                  // while the ApplicationInfo came from user 0 — which it did by luck, user 0
+                  // being first in the list and answering for packages it does not even hold.
+                  // The resolution above now deliberately prefers a *holder*, so for a module only
+                  // user 11 has this reads 1110136, and without the modulo the module would fail
+                  // its own authentication in `ModuleAppService.ensureModule` against a caller's
+                  // 10136 and never be sent its binder.
+                  appId = appInfo.uid % PER_USER_RANGE
+                  versionCode = pkgInfo.longVersionCode
+                  applicationInfo = appInfo
+                  service = oldModule?.service ?: InjectedModuleService(pkgName)
+                  code = loaded.apk
+                }
+              newModules[pkgName] = module
+            }
+            // As above: a module the framework will not load is broken, not unwanted.
+            //
+            // And of the reasons it will not load, one is not brokenness at all: a module built
+            // against libxposed API 100, which this framework refuses outright, is simply old and
+            // needs its author to rebuild it. That one the loader names, so it is passed on rather
+            // than reported as "the framework could not load it" alongside a zip that will not
+            // parse.
+            ModuleLoad.UnsupportedApi -> {
+              Log.w(TAG, "Could not load $pkgName: it targets libxposed API 100; skipping.")
+              unloadable[pkgName] = IManagerService.MODULE_LOAD_UNSUPPORTED_API
+            }
+            ModuleLoad.Unusable -> {
+              Log.w(TAG, "Could not load $pkgName; skipping.")
+              unloadable[pkgName] = IManagerService.MODULE_LOAD_UNUSABLE
             }
           }
         }
-      }
 
-      // --- ATOMIC STATE SWAP ---
-      //
-      // Against the *current* state, not against the copy taken at the top of this function. A
-      // rebuild takes tens of milliseconds and makes binder calls throughout, and the other three
-      // writers — updateManager, setupMiscPath, the readiness latch — mutate the same field from
-      // other threads meanwhile. Writing `oldState.copy(...)` back would revert whichever of them
-      // landed during the rebuild: a manager reinstalled mid-rebuild would stop being recognised as
-      // the manager, having been recognised a moment earlier.
-      //
-      // `oldState` is still the right thing to *read* from above: reusing an already-parsed module
-      // is a decision about what was loaded when the rebuild started.
-      synchronized(this) {
-        if (serial != configSerial.get()) {
-          newModules.values.filter { it !== oldState.modules[it.packageName] }.forEach(::closeCode)
-          cacheUpdateChannel.trySend(Unit)
-          return
+        if (packageManager?.asBinder()?.isBinderAlive == true) {
+          obsoleteModules.forEach { ModuleDatabase.removeModule(it) }
+          obsoletePaths.forEach { (pkg, path) ->
+            ModuleDatabase.updateModuleApkPath(pkg, path, true)
+          }
         }
-        state = state.copy(modules = newModules, scopes = newScopes, unloadable = unloadable)
-        // Swapped here rather than sixty lines earlier, so that the claims and the modules they
-        // belong to become visible together. Between the two assignments a reader could see the new
-        // static scopes against the old module set.
-        staticScopes = newStaticScopes
-        oldState.modules.values.filter { it !== newModules[it.packageName] }.forEach(::closeCode)
+
+        // Rows can predate the module declaring a fixed scope, or come from an older build that let
+        // them in. Dropping them here is what makes the scope actually fixed rather than merely
+        // unreachable through the manager, and it runs before the scope table is read below.
+        newStaticScopes.forEach { (modulePkg, claimed) ->
+          val dropped = ModuleDatabase.pruneScopeToClaimed(modulePkg, claimed)
+          if (dropped > 0) {
+            Log.i(TAG, "Dropped $dropped app(s) outside the static scope of $modulePkg")
+          }
+        }
+
+        val newScopes = mutableMapOf<ProcessScope, MutableList<LoadedModule>>()
+
+        // A module can reach the same process by more than one route: self rows in two users each
+        // propagate into the other's, and the scope derived below can name a process a row named as
+        // well. Twice in the list is twice loaded, so every insertion goes through here.
+        fun addToScope(processName: String, uid: Int, module: LoadedModule) {
+          val modules = newScopes.getOrPut(ProcessScope(processName, uid)) { mutableListOf() }
+          if (modules.none { it === module }) modules.add(module)
+        }
+
+        ModuleDatabase.enabledScopeRows().forEach { scopeRow ->
+          val appPkg = scopeRow.appPackage
+          val modPkg = scopeRow.modulePackage
+          val userId = scopeRow.userId
+
+          val module = newModules[modPkg] ?: return@forEach
+          val holders = moduleUsers[modPkg].orEmpty()
+
+          if (appPkg == "system") {
+            // system_server is one process for the whole device and belongs to no user, so any user
+            // holding the module may hook it and the row is stored under user 0 whoever asked. It
+            // is
+            // the one target the boundary below does not apply to, because there is no second copy
+            // of it to keep a module out of.
+            if (holders.isNotEmpty()) addToScope("system_server", 1000, module)
+            return@forEach
+          }
+
+          // The user boundary. A row names one app instance, and reaching it means running the
+          // module's code in that user — so a user that never installed the module is not somewhere
+          // its rows may take it. A module held only by user 11 stays out of user 0's processes
+          // even
+          // when a row points at one.
+          //
+          // Nothing enforced this before. The row was expanded on the strength of the *target*
+          // resolving for that user, and the module followed wherever it pointed; a module
+          // installed
+          // for user 11 alone was observed loading into and hooking a user 0 app.
+          if (userId !in holders) return@forEach
+
+          val pkgInfo =
+            packageManager?.getPackageInfoWithComponents(appPkg, MATCH_ALL_FLAGS, userId)
+          if (pkgInfo?.applicationInfo == null) return@forEach
+
+          val processNames = pkgInfo.fetchProcesses()
+          if (processNames.isEmpty()) return@forEach
+
+          val appUid = pkgInfo.applicationInfo!!.uid
+
+          for (processName in processNames) {
+            addToScope(processName, appUid, module)
+
+            // A module in its own scope hooks itself in every user that has it — the copies share
+            // one APK, so what one copy hooks in itself the others may expect too. Over the users
+            // holding the module rather than over every user on the device: a uid in a user without
+            // the package names no process that can ever start, so it was only ever dead weight.
+            if (modPkg == appPkg) {
+              val appId = appUid % PER_USER_RANGE
+              holders.forEach { holder ->
+                val moduleUid = holder * PER_USER_RANGE + appId
+                if (moduleUid != appUid) addToScope(processName, moduleUid, module)
+              }
+            }
+          }
+        }
+
+        // --- ATOMIC STATE SWAP ---
+        //
+        // Against the *current* state, not against the copy taken at the top of this function. A
+        // rebuild takes tens of milliseconds and makes binder calls throughout, and the other three
+        // writers — updateManager, setupMiscPath, the readiness latch — mutate the same field from
+        // other threads meanwhile. Writing `oldState.copy(...)` back would revert whichever of them
+        // landed during the rebuild: a manager reinstalled mid-rebuild would stop being recognised
+        // as
+        // the manager, having been recognised a moment earlier.
+        //
+        // `oldState` is still the right thing to *read* from above: reusing an already-parsed
+        // module
+        // is a decision about what was loaded when the rebuild started.
+        synchronized(this) {
+          if (serial != configSerial.get()) {
+            newModules.values
+              .filter { it !== oldState.modules[it.packageName] }
+              .forEach(::closeCode)
+            cacheUpdateChannel.trySend(Unit)
+            return
+          }
+          state = state.copy(modules = newModules, scopes = newScopes, unloadable = unloadable)
+          // Swapped here rather than sixty lines earlier, so that the claims and the modules they
+          // belong to become visible together. Between the two assignments a reader could see the
+          // new
+          // static scopes against the old module set.
+          staticScopes = newStaticScopes
+          oldState.modules.values.filter { it !== newModules[it.packageName] }.forEach(::closeCode)
+        }
+
+        Log.d(TAG, "Cache Update Complete. Map Swap successful.")
+
+        // Targets are removed only after the module set has been published.
+        (oldState.modules.keys - newModules.keys).forEach {
+          if (oldState.modules[it]?.sourceType == 0) FrameworkService.forgetHotReloadTargets(it)
+        }
+        FrameworkService.backfillLoadedVersions()
+
+        // Ask stale opt-in targets to load the generation that was just installed.
+        newModules.values.forEach { ModuleAppService.autoHotReload(it) }
+        // Log.d(TAG, "cached modules:")
+        // newModules.forEach { (pkg, mod) -> Log.d(TAG, "$pkg ${mod.apkPath}") }
+
+        // Log.d(TAG, "cached scopes:")
+        // newScopes.forEach { (ps, modules) ->
+        //   Log.d(TAG, "${ps.processName}/${ps.uid}")
+        //   modules.forEach { mod -> Log.d(TAG, "\t${mod.packageName}") }
+        // }
+      } finally {
+        releaseUncachedCode(newModules.values)
       }
-
-      Log.d(TAG, "Cache Update Complete. Map Swap successful.")
-
-      // Targets are removed only after the module set has been published.
-      (oldState.modules.keys - newModules.keys).forEach {
-        if (oldState.modules[it]?.sourceType == 0) FrameworkService.forgetHotReloadTargets(it)
-      }
-      FrameworkService.backfillLoadedVersions()
-
-      // Ask stale opt-in targets to load the generation that was just installed.
-      newModules.values.forEach { ModuleAppService.autoHotReload(it) }
-      // Log.d(TAG, "cached modules:")
-      // newModules.forEach { (pkg, mod) -> Log.d(TAG, "$pkg ${mod.apkPath}") }
-
-      // Log.d(TAG, "cached scopes:")
-      // newScopes.forEach { (ps, modules) ->
-      //   Log.d(TAG, "${ps.processName}/${ps.uid}")
-      //   modules.forEach { mod -> Log.d(TAG, "\t${mod.packageName}") }
-      // }
     }
   }
 
   private fun closeCode(module: LoadedModule) {
     module.code.preLoadedDexes.forEach { runCatching { it.close() } }
   }
+
+  fun releaseUncachedCode(modules: Collection<LoadedModule>) =
+    synchronized(this) {
+      modules.filter { state.modules[it.packageName] !== it }.forEach(::closeCode)
+    }
 
   /** Duplicate descriptors while cache retirement is excluded; callers own the returned code. */
   fun copyCode(module: LoadedModule): org.commposed.ipc.ModuleCode =
@@ -494,8 +529,6 @@ object ConfigCache {
         org.commposed.ipc.ModuleCode.CREATOR.createFromParcel(parcel)
       } finally {
         parcel.recycle()
-        // Early system_server loads have no cache owner.
-        if (!state.isCacheReady && state.modules[module.packageName] !== module) closeCode(module)
       }
     }
 

@@ -175,7 +175,7 @@ internal class ChunkInput(
 
     override fun available(): Int {
         ensureOpen()
-        return minOf(Int.MAX_VALUE.toLong(), size - position).toInt()
+        return buffer.size - cursor
     }
 
     override fun close() {

@@ -241,8 +241,11 @@ object CommPosedModuleManager {
             // unhooked the old hooks, and answered SUCCEEDED while the process went on running the
             // previous generation. The module was then wedged, because the committed generation had
             // no live entry for any later reload to hand over to.
-            if (entries.isEmpty()) {
-                Log.e(TAG, "No entry class of ${module.packageName} could be instantiated")
+            if (
+                entries.isEmpty() ||
+                    module.sourceType == 1 && entries.size != module.code.moduleClassNames.size
+            ) {
+                Log.e(TAG, "Module ${module.packageName} has missing entry instances")
                 return null
             }
 
@@ -262,10 +265,22 @@ object CommPosedModuleManager {
             return null
         } finally {
             if (!accepted) registered?.let { ModuleBindings.unregister(it) }
+            module.code.preLoadedDexes.forEach { runCatching { it.close() } }
         }
     }
 
     fun hotReload(
+        modulePackageName: String?,
+        extras: Bundle?,
+        newModule: LoadedModule?,
+    ): HotReloadOutcome =
+        try {
+            hotReloadCandidate(modulePackageName, extras, newModule)
+        } finally {
+            newModule?.code?.preLoadedDexes?.forEach { runCatching { it.close() } }
+        }
+
+    private fun hotReloadCandidate(
         modulePackageName: String?,
         extras: Bundle?,
         newModule: LoadedModule?,

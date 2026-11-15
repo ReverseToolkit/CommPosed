@@ -25,7 +25,7 @@
 
 任务以 SavedStateHandle 记录 taskId，配置变化或活动状态恢复后继续查询；完全离开且没有保存活动状态时，可重新导入。daemon 保留任务结果 7 天/最近 1000 条，未确认预览 30 分钟过期。daemon 重启将未完成任务标记 INTERRUPTED，不自动重放。
 
-已安装 revision、缓存发布 revision 和各进程交付/热重载记录分开显示。单入口且新旧代均无原生库的 ZIP 可协商热重载；模块可以拒绝。回调失败但代已切换时仍记录新 revision。进程重启会自然载入已发布代码；卸载不会撤回已安装的 Hook。
+已安装 revision、缓存发布 revision 和各进程交付/热重载记录分开显示。单入口且新旧代均无原生库的 ZIP 可协商热重载；模块可以拒绝。回调失败但代已切换时仍记录新 revision；带尝试编号的迟到回执只更新对应尝试，不能覆盖较新的运行记录。进程端队列最多等待 4 个热重载任务，拒绝、构造失败和未使用的 DEX 都及时关闭。进程重启会自然载入已发布代码；卸载不会撤回已安装的 Hook。
 
 内部运行协议为 2，管理协议为 4，数据库使用 `modules_config_v2.db`（schema 6）。升级必须配套更新 daemon、manager 和注入运行时，并完整重启设备，不能混用旧 Binder 布局。原 `modules_config.db` 保留不动，不提供新配置反向同步。
 
@@ -50,9 +50,12 @@ APK 兼容资源 URL 在查找和读取元信息时也及时关闭归档；APK �
 ```sh
 ./gradlew :daemon:testDebugUnitTest :xposed:testDebugUnitTest :manager:assembleDebug :examples:zip-module:zipModule
 ./gradlew :zygisk:zipDebug :zygisk:zipRelease
+python3 tools/check-modern-runtime.py zygisk/release/<Debug-or-Release>.zip
 ```
 
 ZIP 解析测试覆盖路径穿越、目录冲突、重复属性、legacy 元信息、DEX 编号、API 版本、符号链接、CRC、UTF-8、原生库条目及误打入框架 API 类。客户端测试覆盖流延迟读取、独立位置、跳过、EOF/关闭释放一次、错误不变成 EOF、缓存数组所有权及预算。APK URL 测试在 Linux `/proc/self/fd` 中针对具体临时归档检查 500 次查找/URL/元信息访问和流关闭。
+
+本次主机验证：12 项 ZIP 解析测试、5 项客户端/URL 测试通过，示例 ZIP 已经实际校验器验证；Debug 和 R8 Release 框架 ZIP 已生成，均包含 arm64-v8a、armeabi-v7a、x86、x86_64，产物类定义检查确认无 legacy API，并保留现代 API 与资源/存储 SDK。
 
 这些是主机测试，不替代 Android 上的 Binder、SQLite、SELinux 或 ART 验证。真机验收仍应在配套安装并完整重启后执行：
 

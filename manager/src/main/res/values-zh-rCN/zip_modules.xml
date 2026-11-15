@@ -45,4 +45,10 @@
     <string name="zip_search">搜索应用</string>
     <string name="zip_static_scope">仅可选择模块声明的目标。</string>
     <string name="zip_system">系统框架 · 整台设备</string>
+    <string name="zip_disabled">已禁用</string>
+    <string name="zip_load_failed">框架无法加载此代码版本，请检查模块日志。</string>
+    <string name="zip_include_new">自动包含此用户新安装的应用</string>
+    <string name="zip_native_note">包含原生库，更新后需要重启目标进程。</string>
+    <string name="zip_api">libxposed API：最低 %1$d，目标 %2$d</string>
+    <string name="zip_declared_scope">声明的目标：%1$s</string>
 </resources>

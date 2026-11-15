@@ -12,6 +12,8 @@ parcelable ZipModuleInfo {
     int minApiVersion;
     int targetApiVersion;
     boolean staticScope;
+    boolean nativeLibraries;
+    int loadFailure;
     boolean enabled;
     String[] declaredScope;
     long installedAt;
