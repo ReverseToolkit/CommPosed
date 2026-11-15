@@ -3,6 +3,9 @@ package org.commposed.impl.core
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
+import android.app.ActivityThread
+import android.util.ArrayMap
+import java.util.concurrent.atomic.AtomicBoolean
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedInterface.ExceptionMode
 import io.github.libxposed.api.XposedModule
@@ -30,6 +33,22 @@ import org.commposed.nativebridge.NativeAPI
 object CommPosedModuleManager {
 
     private const val TAG = "CommPosedModuleManager"
+
+    private val modulesLoaded = AtomicBoolean()
+
+    /** Both attach and late system-server injection enter here, exactly once. */
+    fun loadModules(activityThread: ActivityThread, isSystemServer: Boolean) {
+        if (!modulesLoaded.compareAndSet(false, true)) return
+        val packages = ActivityThread::class.java.getDeclaredField("mPackages").run {
+            isAccessible = true
+            get(activityThread) as ArrayMap<*, *>
+        }
+        CommPosedServiceClient.getModules().forEach { module ->
+            if (loadModule(module, isSystemServer, CommPosedServiceClient.processName)) {
+                packages.remove(module.packageName)
+            }
+        }
+    }
 
     // Entries are weak on purpose: activeModules owns the only strong reference, and detach()
     // removes it. A reload holds a local strong list for the cycle instead.

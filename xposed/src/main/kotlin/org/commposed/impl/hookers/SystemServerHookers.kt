@@ -3,7 +3,6 @@ package org.commposed.impl.hookers
 import io.github.libxposed.api.XposedInterface
 import org.commposed.impl.CommPosedLifecycleManager
 import org.commposed.impl.core.CommPosedDeopter
-import org.commposed.impl.di.CommPosedBootstrap
 import org.commposed.impl.hooks.CommPosedHookBuilder
 
 /**
@@ -71,7 +70,5 @@ object StartBootstrapServicesHooker : XposedInterface.Hooker {
         // Dispatch to modern framework modules
         CommPosedLifecycleManager.dispatchSystemServerStarting(classLoader)
 
-        // Dispatch to legacy framework modules
-        CommPosedBootstrap.withLegacy { delegate -> delegate.onSystemServerLoaded(classLoader) }
     }
 }

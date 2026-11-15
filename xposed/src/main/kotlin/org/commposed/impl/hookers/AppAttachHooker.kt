@@ -1,23 +1,17 @@
 package org.commposed.impl.hookers
 
+import android.app.ActivityThread
 import io.github.libxposed.api.XposedInterface
-import org.commposed.impl.di.CommPosedBootstrap
+import org.commposed.impl.core.CommPosedModuleManager
+import org.commposed.impl.core.CommPosedStartup
 
-/**
- * Intercepts the early ApplicationThread attachment phase. Triggers the legacy compatibility layer
- * to load modern modules into the process.
- */
+/** Loads modern modules after ActivityThread attaches, before applications are bound. */
 object AppAttachHooker : XposedInterface.Hooker {
     override fun intercept(chain: XposedInterface.Chain): Any? {
-        // Execute the actual attach() method first
         val result = chain.proceed()
-
-        // Delegate legacy module loading via DI
-        val activityThread = chain.thisObject
-        if (activityThread != null) {
-            CommPosedBootstrap.withLegacy { delegate -> delegate.loadModules(activityThread) }
+        (chain.thisObject as? ActivityThread)?.let {
+            CommPosedModuleManager.loadModules(it, CommPosedStartup.isSystemServer)
         }
-
         return result
     }
 }

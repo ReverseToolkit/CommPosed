@@ -6,7 +6,6 @@ import android.os.IBinder
 import dalvik.system.DexFile
 import org.commposed.util.Utils
 import org.commposed.ipc.IFrameworkService
-import org.commposed.impl.di.CommPosedBootstrap
 import org.commposed.impl.hookers.*
 import org.commposed.impl.hooks.CommPosedHookBuilder
 
@@ -16,6 +15,9 @@ import org.commposed.impl.hooks.CommPosedHookBuilder
  */
 object CommPosedStartup {
 
+    var isSystemServer: Boolean = false
+        private set
+
     @JvmStatic
     fun init(
         isSystem: Boolean,
@@ -23,6 +25,7 @@ object CommPosedStartup {
         appDir: String?,
         service: IFrameworkService?,
     ) {
+        isSystemServer = isSystem
         CommPosedServiceClient.init(service, processName ?: "android")
         CommPosedDeopter.deoptBootMethods()
     }
@@ -30,8 +33,7 @@ object CommPosedStartup {
     /**
      * Registers a pre-built [LoadedApk] whose constructor ran before the hooks were installed -- the
      * LSPatch rootless target being the one case. Once tracked, [LoadedApkCreateAppFactoryHooker] and
-     * [LoadedApkCreateCLHooker] dispatch its `onPackageLoaded`/`onPackageReady` (and legacy
-     * `handleLoadPackage`) exactly once when its class loader is realized, with `onPackageLoaded`
+     * [LoadedApkCreateCLHooker] dispatch its `onPackageLoaded`/`onPackageReady` exactly once when its class loader is realized, with `onPackageLoaded`
      * running *before* the app's `AppComponentFactory` static initializer.
      */
     @JvmStatic
@@ -103,7 +105,7 @@ object CommPosedStartup {
                     // dispatchSystemServerLoaded below would notify an empty module set.
                     val activityThread = ActivityThread.currentActivityThread()
                     if (activityThread != null) {
-                        CommPosedBootstrap.withLegacy { it.loadModules(activityThread) }
+                        CommPosedModuleManager.loadModules(activityThread, true)
                     } else {
                         Utils.logW(
                             "Late system server injection: no current ActivityThread, modules cannot be loaded"

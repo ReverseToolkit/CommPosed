@@ -8,8 +8,6 @@ import java.util.Collections
 import java.util.WeakHashMap
 import org.commposed.util.Utils
 import org.commposed.impl.CommPosedLifecycleManager
-import org.commposed.impl.di.LegacyPackageInfo
-import org.commposed.impl.di.CommPosedBootstrap
 
 /** Safe reflection helper */
 private inline fun <reified T> Any.getFieldValue(name: String): T? {
@@ -38,7 +36,6 @@ private object PackageContextHelper {
 
     data class ContextInfo(
         val packageName: String,
-        val legacyPackageName: String,
         val processName: String,
         val isFirstPackage: Boolean,
     )
@@ -62,20 +59,7 @@ private object PackageContextHelper {
             processName = boundPackage ?: apkPackageName
         }
 
-        // The two APIs name this process differently, so keep both names.
-        //
-        // de.robv modules identify system server by lpparam.packageName == "android", so the
-        // android:ui process has always been handed "system" to keep the two apart. The modern
-        // API says the reverse: "system" is the virtual name for system server, while "android"
-        // stays a real scope target precisely because some of its components declare
-        // android:process=":ui". Reporting android:ui as "system" there hid the real package.
-        //
-        // In system server itself currentPackageName() is null, so isFirstPackage is false and
-        // both names are already "android"; only android:ui is affected.
-        val legacyPackageName =
-            if (isFirstPackage && packageName == "android") "system" else packageName
-
-        return ContextInfo(packageName, legacyPackageName, processName, isFirstPackage)
+        return ContextInfo(packageName, processName, isFirstPackage)
     }
 }
 
@@ -93,13 +77,6 @@ object LoadedApkCtorHooker : XposedInterface.Hooker {
         val loadedApk = chain.thisObject ?: return result
 
         val packageName = loadedApk.getFieldValue<String>("mPackageName") ?: return result
-
-        CommPosedBootstrap.withLegacy { delegate ->
-            if (!delegate.isResourceHookingDisabled) {
-                val resDir = loadedApk.getFieldValue<String>("mResDir")
-                delegate.setPackageNameForResDir(packageName, resDir)
-            }
-        }
 
         // OnePlus workaround to avoid custom opt crashing
         val isPreload =
@@ -147,15 +124,13 @@ object LoadedApkCreateAppFactoryHooker : XposedInterface.Hooker {
     }
 }
 
-/** Modern API Phase: onPackageReady and Legacy Phase: handleLoadPackage */
+/** Modern API phase: onPackageReady. */
 object LoadedApkCreateCLHooker : XposedInterface.Hooker {
     // intercepting createOrUpdateClassLoaderLocked(List<String> addedPaths)
     override fun intercept(chain: XposedInterface.Chain): Any? {
         val loadedApk = chain.thisObject ?: return chain.proceed()
 
         // Proceed: Modern modules need onPackageReady even for Split APKs (args[0] != null)
-        val isInitialLoad =
-            chain.args.firstOrNull() == null && LoadedApkTracker.activeApks.contains(loadedApk)
         val result = chain.proceed()
 
         try {
@@ -181,23 +156,6 @@ object LoadedApkCreateCLHooker : XposedInterface.Hooker {
                 )
             }
 
-            // Legacy API: Only dispatch once during initial load
-            if (isInitialLoad) {
-                val mIncludeCode = loadedApk.getFieldValue<Boolean>("mIncludeCode") ?: true
-                if (ctx.isFirstPackage || mIncludeCode) {
-                    CommPosedBootstrap.withLegacy { delegate ->
-                        delegate.onPackageLoaded(
-                            LegacyPackageInfo(
-                                ctx.legacyPackageName,
-                                ctx.processName,
-                                classLoader,
-                                appInfo,
-                                ctx.isFirstPackage,
-                            )
-                        )
-                    }
-                }
-            }
         } catch (t: Throwable) {
             Utils.logE("LoadedApkCreateCLHooker failed in post-proceed phase", t)
         } finally {
