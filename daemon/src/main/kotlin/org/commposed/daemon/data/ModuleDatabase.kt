@@ -270,8 +270,8 @@ object ModuleDatabase {
         """
       SELECT v.manifest,v.archive_path,v.native_root,v.created_at FROM zip_versions v
       WHERE v.retired_boot_id IS NOT NULL AND v.retired_boot_id != ?
-      AND NOT EXISTS(SELECT 1 FROM modules m WHERE m.module_pkg_name=v.module_id AND m.active_revision=v.revision)
-      AND (NOT EXISTS(SELECT 1 FROM modules m WHERE m.module_pkg_name=v.module_id)
+      AND NOT EXISTS(SELECT 1 FROM modules m WHERE m.module_pkg_name=v.module_id AND m.source_type=1 AND m.active_revision=v.revision)
+      AND (NOT EXISTS(SELECT 1 FROM modules m WHERE m.module_pkg_name=v.module_id AND m.source_type=1)
            OR v.revision != (SELECT p.revision FROM zip_versions p WHERE p.module_id=v.module_id AND p.retired_boot_id IS NOT NULL ORDER BY p.activated_at DESC LIMIT 1))
       """,
         arrayOf(FileSystem.bootId),
@@ -449,9 +449,10 @@ object ModuleDatabase {
         if (host == null) where else "$where AND area=1 AND host=?",
         if (host == null) args else arrayOf(*args, host),
       )
+      val epochPattern = if (host == null) "$userId-%" else "$userId-%/$host"
       db.execSQL(
-        "UPDATE module_data_epochs SET epoch=? WHERE $where",
-        arrayOf(java.util.UUID.randomUUID().toString(), *args),
+        "UPDATE module_data_epochs SET epoch=? WHERE mid=? AND user_identity LIKE ?",
+        arrayOf(java.util.UUID.randomUUID().toString(), mid.toString(), epochPattern),
       )
       db.setTransactionSuccessful()
     } finally {

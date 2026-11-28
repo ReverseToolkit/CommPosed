@@ -14,13 +14,22 @@ class ModuleDataService(
   private val user: String,
   private val host: String?,
   private val epoch: String,
+  private val hostEpoch: String?,
   private val owner: String,
   private val authenticate: () -> Boolean,
   private val isGranted: () -> Boolean,
 ) : IModuleDataService.Stub() {
+  private fun isEpochValid(area: Int? = null): Boolean {
+    if (ModuleDatabase.dataEpoch(mid, user) != epoch) return false
+    if (area == 1 && (host == null || ModuleDatabase.dataEpoch(mid, "$user/$host") != hostEpoch))
+      return false
+    return true
+  }
+
   private fun ns(area: Int): ModuleDatabase.DataNamespace {
     if (area !in 0..1) throw ModuleFileFailure(ModuleFileStatus.INVALID_RANGE)
     if (area == 1 && host == null) throw ModuleFileFailure(ModuleFileStatus.AMBIGUOUS_HOST)
+    if (!isEpochValid(area)) throw ModuleFileFailure(ModuleFileStatus.REVOKED)
     return ModuleDatabase.DataNamespace(mid, user, area, if (area == 0) "" else host!!)
   }
 
@@ -31,7 +40,7 @@ class ModuleDataService(
         if (
           ModuleDatabase.moduleRecord(moduleId)?.mid != mid ||
             !isGranted() ||
-            ModuleDatabase.dataEpoch(mid, user) != epoch
+            !isEpochValid()
         )
           throw ModuleFileFailure(ModuleFileStatus.REVOKED)
         action()
@@ -72,9 +81,9 @@ class ModuleDataService(
   }
 
   override fun leaseFile(area: Int, path: String, durationMillis: Long) = request {
-    ModuleDataStore.leaseFile(owner, moduleId, ns(area), path, getCallingUid(), durationMillis) {
-      ModuleDatabase.moduleRecord(moduleId)?.mid == mid && isGranted() &&
-        ModuleDatabase.dataEpoch(mid, user) == epoch
+    val namespace = ns(area)
+    ModuleDataStore.leaseFile(owner, moduleId, namespace, path, getCallingUid(), durationMillis) {
+      ModuleDatabase.moduleRecord(moduleId)?.mid == mid && isGranted() && isEpochValid(area)
     }
   }
 

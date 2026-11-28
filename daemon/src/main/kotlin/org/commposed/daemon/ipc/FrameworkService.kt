@@ -399,14 +399,16 @@ object FrameworkService : IFrameworkService.Stub() {
       applicationInfo = module.applicationInfo
       service = module.service
       if (sourceType == 1) {
+        val host = targets.singleOrNull()
         resourceService = ModuleResourceService(packageName, revision!!, authenticate)
         dataService =
           ModuleDataService(
             packageName,
             record.mid,
             user,
-            targets.singleOrNull(),
+            host,
             ModuleDatabase.dataEpoch(record.mid, user),
+            host?.let { ModuleDatabase.dataEpoch(record.mid, "$user/$it") },
             owner,
             authenticate,
           ) {

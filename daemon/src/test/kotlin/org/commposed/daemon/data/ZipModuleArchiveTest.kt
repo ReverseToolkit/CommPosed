@@ -198,4 +198,30 @@ class ZipModuleArchiveTest {
     assertFalse(ZipModuleArchive.validPath("assets/./x"))
     assertFalse(ZipModuleArchive.validPath("assets/\u0000x"))
   }
+
+  @Test
+  fun resourceIndexCachesPositiveAndNegativeLookupsWithoutReopeningFile() {
+    val file = archive()
+    val dir = temporary.newFolder()
+    val manifest = ZipModuleArchive.validate(file, dir.toPath())
+    val indexFile = File(dir, "resources.index")
+    indexFile.writeText(com.google.gson.Gson().toJson(manifest.resources))
+    val version =
+      ModuleDatabase.ZipVersion(manifest, File(dir, "module.zip").path, null, 0L)
+    val key = "${manifest.id}/${manifest.revision}"
+
+    val found = ModuleResourceStore.lookupInVersion(key, version, "assets/中文 rules.json")
+    assertEquals(11L, found.size)
+    // Delete the on-disk index to prove subsequent hits and misses are served from the index cache.
+    assertTrue(indexFile.delete())
+    assertEquals(
+      found,
+      ModuleResourceStore.lookupInVersion(key, version, "assets/中文 rules.json"),
+    )
+    val failure =
+      assertThrows(ModuleFileFailure::class.java) {
+        ModuleResourceStore.lookupInVersion(key, version, "assets/nonexistent.json")
+      }
+    assertEquals(ModuleFileStatus.NOT_FOUND, failure.status)
+  }
 }

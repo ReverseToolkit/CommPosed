@@ -511,7 +511,9 @@ object ConfigCache {
   }
 
   private fun closeCode(module: LoadedModule) {
-    module.code.preLoadedDexes.forEach { runCatching { it.close() } }
+    val dexes = module.code.preLoadedDexes
+    module.code.preLoadedDexes = emptyList()
+    dexes.forEach { runCatching { it.close() } }
   }
 
   fun releaseUncachedCode(modules: Collection<LoadedModule>) =
@@ -522,6 +524,9 @@ object ConfigCache {
   /** Duplicate descriptors while cache retirement is excluded; callers own the returned code. */
   fun copyCode(module: LoadedModule): org.commposed.ipc.ModuleCode =
     synchronized(this) {
+      check(module.code.preLoadedDexes.isNotEmpty()) {
+        "Module code for ${module.packageName} has already been retired"
+      }
       val parcel = android.os.Parcel.obtain()
       try {
         module.code.writeToParcel(parcel, 0)
@@ -532,17 +537,40 @@ object ConfigCache {
       }
     }
 
+  private fun snapshotModule(module: LoadedModule): LoadedModule? =
+    synchronized(this) {
+      if (module.code.preLoadedDexes.isEmpty()) return null
+      LoadedModule().apply {
+        packageName = module.packageName
+        sourceType = module.sourceType
+        revision = module.revision
+        appId = module.appId
+        versionCode = module.versionCode
+        apkPath = module.apkPath
+        applicationInfo = module.applicationInfo
+        service = module.service
+        code = copyCode(module)
+      }
+    }
+
   fun getModulesForProcess(processName: String, uid: Int): List<LoadedModule> {
     ensureCacheReady()
     if (processName == "system_server") {
       Log.w(TAG, "Skip unexpected module queries for $processName")
       return emptyList()
     }
-    return state.scopes[ProcessScope(processName, uid)].orEmpty().filter { module ->
+    val snapshots =
+      synchronized(this) {
+        state.scopes[ProcessScope(processName, uid)].orEmpty().mapNotNull(::snapshotModule)
+      }
+    return snapshots.filter { module ->
       val record = ModuleDatabase.moduleRecord(module.packageName)
-      record?.enabled == true &&
-        record.source == module.sourceType &&
-        (module.sourceType == 0 || record.revision == module.revision)
+      val active =
+        record?.enabled == true &&
+          record.source == module.sourceType &&
+          (module.sourceType == 0 || record.revision == module.revision)
+      if (!active) closeCode(module)
+      active
     }
   }
 
@@ -593,14 +621,17 @@ object ConfigCache {
 
         if (ModuleDatabase.moduleRecord(pkgName)?.source == 1) {
           val record = ModuleDatabase.moduleRecord(pkgName)!!
-          val cached = currentState.modules[pkgName]?.takeIf { it.revision == record.revision }
+          val cached =
+            synchronized(this) {
+              state.modules[pkgName]?.takeIf { it.revision == record.revision }?.let(::snapshotModule)
+            }
           (cached ?: ZipModuleRuntime.load(pkgName, state.isDexObfuscateEnabled))?.let {
             modules.add(it)
           }
           return@forEach
         }
 
-        val cached = currentState.modules[pkgName]
+        val cached = synchronized(this) { state.modules[pkgName]?.let(::snapshotModule) }
         if (cached != null) {
           stageNativeLibrariesFor(cached)
           modules.add(cached)

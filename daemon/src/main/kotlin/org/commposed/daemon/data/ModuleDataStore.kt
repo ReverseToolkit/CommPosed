@@ -48,12 +48,14 @@ object ModuleDataStore {
   private var exportsInitialized = false
   private val reads = mutableMapOf<String, Lease>()
   private val writes = mutableMapOf<String, Lease>()
+  private var cachedGlobalBytes: Long? = null
+  private val cachedUserBytes = mutableMapOf<Path, Long>()
   private val maintenance = Executors.newSingleThreadScheduledExecutor()
 
   init {
     ZipModuleInstaller.privateDirectory(FileSystem.moduleDataPath)
     synchronized(lock) {
-      if (ConfigCache.state.miscPath != null) exportRoot()
+      runCatching { exportRoot() }
       collectUnreferenced()
     }
     maintenance.scheduleWithFixedDelay(
@@ -96,8 +98,16 @@ object ModuleDataStore {
       version = this@parcel.version
     }
 
+  private fun acquirePermit(): Boolean =
+    try {
+      permits.tryAcquire(500, TimeUnit.MILLISECONDS)
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+      false
+    }
+
   internal fun <T> execute(action: () -> T): T {
-    if (!permits.tryAcquire()) throw ModuleFileFailure(ModuleFileStatus.BUSY)
+    if (!acquirePermit()) throw ModuleFileFailure(ModuleFileStatus.BUSY)
     try {
       return synchronized(lock) {
         expire()
@@ -243,8 +253,18 @@ object ModuleDataStore {
     return result(data = data)
   }
 
+  private fun invalidateStorageCache() {
+    cachedGlobalBytes = null
+    cachedUserBytes.clear()
+  }
+
+  private fun adjustStorageCache(userRoot: Path, delta: Long) {
+    cachedGlobalBytes = cachedGlobalBytes?.let { maxOf(0L, it + delta) }
+    cachedUserBytes[userRoot]?.let { cachedUserBytes[userRoot] = maxOf(0L, it + delta) }
+  }
+
   // Charge at least one block per blob so empty files cannot bypass disk/inode budgets.
-  private fun storageBytes(root: Path): Long =
+  private fun walkStorageBytes(root: Path): Long =
     if (!Files.exists(root)) 0L
     else
       Files.walk(root).use { paths ->
@@ -255,6 +275,13 @@ object ModuleDataStore {
           }
           .sum()
       }
+
+  private fun storageBytes(root: Path): Long =
+    if (root == FileSystem.moduleDataPath) {
+      cachedGlobalBytes ?: walkStorageBytes(root).also { cachedGlobalBytes = it }
+    } else {
+      cachedUserBytes.getOrPut(root) { walkStorageBytes(root) }
+    }
 
   internal fun beginWrite(
     owner: String,
@@ -282,6 +309,7 @@ object ModuleDataStore {
     val directory = namespaceRoot(moduleId, ns).resolve("staging")
     ZipModuleInstaller.privateDirectory(directory)
     val file = Files.createTempFile(directory, "write-", ".tmp")
+    adjustStorageCache(userRoot, 4096L)
     val token = UUID.randomUUID().toString()
     writes[token] = Lease(owner, moduleId, ns, null, path, expected, file)
     return result(token = token)
@@ -316,6 +344,7 @@ object ModuleDataStore {
         throw failure
       }
     }
+    adjustStorageCache(userRoot, extra)
     lease.size += data.size
     lease.touched = System.nanoTime()
     return result()
@@ -347,10 +376,12 @@ object ModuleDataStore {
     } catch (failure: Throwable) {
       Files.deleteIfExists(destination)
       writes.remove(token)
+      invalidateStorageCache()
       throw failure
     }
     writes.remove(token)
     if (old != null) deleteUnusedBlob(lease.moduleId, old)
+    invalidateStorageCache()
     return result(file = file)
   }
 
@@ -364,6 +395,7 @@ object ModuleDataStore {
     val old = ModuleDatabase.dataFile(ns, path) ?: fail(ModuleFileStatus.NOT_FOUND)
     if (!ModuleDatabase.deleteDataFile(old, expected)) fail(ModuleFileStatus.CONFLICT)
     deleteUnusedBlob(moduleId, old)
+    invalidateStorageCache()
     return result()
   }
 
@@ -377,13 +409,16 @@ object ModuleDataStore {
       ?.let {
         writes.remove(token)
         Files.deleteIfExists(it.blob)
+        invalidateStorageCache()
       }
     reads[token]
       ?.takeIf { it.owner == owner }
       ?.let {
         reads.remove(token)
-        if (ModuleDatabase.dataFile(it.namespace, it.path)?.blob != it.file!!.blob)
+        if (ModuleDatabase.dataFile(it.namespace, it.path)?.blob != it.file!!.blob) {
           deleteUnusedBlob(it.moduleId, it.file)
+          invalidateStorageCache()
+        }
       }
   }
 
@@ -432,6 +467,7 @@ object ModuleDataStore {
           if (it !in active && it.fileName.toString() !in referenced) Files.deleteIfExists(it)
         }
     }
+    invalidateStorageCache()
   }
 
   fun removeUser(userId: Int) =
@@ -452,6 +488,7 @@ object ModuleDataStore {
           }
         }
       }
+      invalidateStorageCache()
       org.commposed.daemon.data.ConfigCache.requestCacheUpdate()
     }
 
@@ -475,12 +512,18 @@ object ModuleDataStore {
         ModuleDatabase.moduleRecord(moduleId)?.takeIf { it.source == 1 }
           ?: return@synchronized false
       if (userId < 0) return@synchronized false
+      fun matchesHost(ns: ModuleDatabase.DataNamespace) =
+        host == null || (ns.area == 1 && ns.host == host)
       exports.filterValues {
-        it.namespace.mid == record.mid && it.namespace.user.startsWith("$userId-")
+        it.namespace.mid == record.mid &&
+          it.namespace.user.startsWith("$userId-") &&
+          matchesHost(it.namespace)
       }.toMap().forEach { (token, lease) -> release(lease.owner, token) }
       val affected =
         (reads + writes).filterValues {
-          it.namespace.mid == record.mid && it.namespace.user.startsWith("$userId-")
+          it.namespace.mid == record.mid &&
+            it.namespace.user.startsWith("$userId-") &&
+            matchesHost(it.namespace)
         }
       affected.forEach { (token, lease) -> release(lease.owner, token) }
       ModuleDatabase.clearData(record.mid, userId, host)
@@ -496,6 +539,7 @@ object ModuleDataStore {
         .filterValues { it.moduleId == moduleId }
         .forEach { (token, lease) -> release(lease.owner, token) }
       FileSystem.moduleDataPath.resolve(moduleId).toFile().deleteRecursively()
+      invalidateStorageCache()
       Unit
     }
 }

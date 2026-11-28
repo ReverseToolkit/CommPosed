@@ -45,15 +45,28 @@ object ModuleResourceStore {
   private val permits = Semaphore(4)
   private val gson = com.google.gson.Gson()
   private val versions = LinkedHashMap<String, ModuleDatabase.ZipVersion>(16, 0.75f, true)
-  private val resources = LinkedHashMap<String, ZipModuleArchive.Resource>(16, 0.75f, true)
+  private val indexes = LinkedHashMap<String, Map<String, ZipModuleArchive.Resource>>(16, 0.75f, true)
+  private val resources = LinkedHashMap<String, java.util.Optional<ZipModuleArchive.Resource>>(16, 0.75f, true)
   private var versionBytes = 0
+  private var indexBytes = 0
   private var resourceBytes = 0
+
+  private fun acquirePermit(): Boolean =
+    try {
+      permits.tryAcquire(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+      false
+    }
 
   private fun versionCost(version: ModuleDatabase.ZipVersion) =
     gson.toJson(version.manifest).length * 2 + version.path.length * 2 + 512
 
-  private fun resourceCost(key: String, value: ZipModuleArchive.Resource) =
-    key.length * 2 + value.path.length * 2 + 512
+  private fun resourceCost(key: String, value: ZipModuleArchive.Resource?) =
+    key.length * 2 + (value?.path?.length ?: 0) * 2 + 512
+
+  private fun indexCost(key: String, entries: Map<String, ZipModuleArchive.Resource>) =
+    key.length * 2 + entries.values.sumOf { it.path.length * 2 + 256 } + 512
 
   @Synchronized
   private fun version(id: String, revision: String): ModuleDatabase.ZipVersion {
@@ -74,45 +87,81 @@ object ModuleResourceStore {
     return value
   }
 
-  @Synchronized private fun cachedResource(key: String) = resources[key]
+  @Synchronized private fun cachedIndex(key: String) = indexes[key]
 
   @Synchronized
-  private fun cacheResource(key: String, value: ZipModuleArchive.Resource) {
-    resources.remove(key)?.let { resourceBytes -= resourceCost(key, it) }
-    resources[key] = value
-    resourceBytes += resourceCost(key, value)
-    val entries = resources.iterator()
-    while ((resources.size > 4096 || resourceBytes > 2 * 1024 * 1024) && entries.hasNext()) {
+  private fun cacheIndex(key: String, value: Map<String, ZipModuleArchive.Resource>) {
+    val cost = indexCost(key, value)
+    if (cost > 1024 * 1024) return
+    indexes.remove(key)?.let { indexBytes -= indexCost(key, it) }
+    indexes[key] = value
+    indexBytes += cost
+    val entries = indexes.iterator()
+    while ((indexes.size > 16 || indexBytes > 2 * 1024 * 1024) && entries.hasNext()) {
       val entry = entries.next()
-      resourceBytes -= resourceCost(entry.key, entry.value)
+      indexBytes -= indexCost(entry.key, entry.value)
       entries.remove()
     }
   }
 
-  private fun indexedResource(
+  @Synchronized private fun cachedResource(key: String) = resources[key]
+
+  @Synchronized
+  private fun cacheResource(key: String, value: ZipModuleArchive.Resource?) {
+    resources.remove(key)?.let { resourceBytes -= resourceCost(key, it.orElse(null)) }
+    resources[key] = java.util.Optional.ofNullable(value)
+    resourceBytes += resourceCost(key, value)
+    val entries = resources.iterator()
+    while ((resources.size > 4096 || resourceBytes > 2 * 1024 * 1024) && entries.hasNext()) {
+      val entry = entries.next()
+      resourceBytes -= resourceCost(entry.key, entry.value.orElse(null))
+      entries.remove()
+    }
+  }
+
+  internal fun lookupInVersion(
+    versionKey: String,
     version: ModuleDatabase.ZipVersion,
     path: String,
   ): ZipModuleArchive.Resource {
-    if (!permits.tryAcquire()) throw ModuleFileFailure(ModuleFileStatus.BUSY)
+    cachedIndex(versionKey)?.let { table ->
+      return table[path] ?: throw ModuleFileFailure(ModuleFileStatus.NOT_FOUND)
+    }
+    val resourceKey = "$versionKey/$path"
+    cachedResource(resourceKey)?.let { cached ->
+      return cached.orElseThrow { ModuleFileFailure(ModuleFileStatus.NOT_FOUND) }
+    }
+    if (!acquirePermit()) throw ModuleFileFailure(ModuleFileStatus.BUSY)
     try {
       // Stream large indexes: a legal archive can exceed SQLite CursorWindow's row limit.
-      checkNotNull(java.io.File(version.path).parentFile)
-        .resolve("resources.index")
-        .reader(Charsets.UTF_8)
-        .use { input ->
-          com.google.gson.stream.JsonReader(input).use { reader ->
-            reader.beginArray()
-            while (reader.hasNext()) {
-              val entry =
-                gson.fromJson<ZipModuleArchive.Resource>(
-                  reader,
-                  ZipModuleArchive.Resource::class.java,
-                )
-              if (entry.path == path) return entry
+      val indexFile =
+        checkNotNull(java.io.File(version.path).parentFile).resolve("resources.index")
+      val cacheWholeTable = indexFile.length() <= 512 * 1024
+      val table = if (cacheWholeTable) LinkedHashMap<String, ZipModuleArchive.Resource>() else null
+      var matched: ZipModuleArchive.Resource? = null
+      indexFile.reader(Charsets.UTF_8).use { input ->
+        com.google.gson.stream.JsonReader(input).use { reader ->
+          reader.beginArray()
+          while (reader.hasNext()) {
+            val entry =
+              gson.fromJson<ZipModuleArchive.Resource>(
+                reader,
+                ZipModuleArchive.Resource::class.java,
+              )
+            table?.put(entry.path, entry)
+            if (entry.path == path) {
+              matched = entry
+              if (table == null) break
             }
           }
         }
-      throw ModuleFileFailure(ModuleFileStatus.NOT_FOUND)
+      }
+      if (table != null) {
+        cacheIndex(versionKey, table)
+      } else {
+        cacheResource(resourceKey, matched)
+      }
+      return matched ?: throw ModuleFileFailure(ModuleFileStatus.NOT_FOUND)
     } finally {
       permits.release()
     }
@@ -125,9 +174,7 @@ object ModuleResourceStore {
   ): Pair<ModuleDatabase.ZipVersion, ZipModuleArchive.Resource> {
     if (!ZipModuleArchive.validPath(path)) throw ModuleFileFailure(ModuleFileStatus.INVALID_PATH)
     val version = version(id, revision)
-    val key = "$id/$revision/$path"
-    val resource =
-      cachedResource(key) ?: indexedResource(version, path).also { cacheResource(key, it) }
+    val resource = lookupInVersion("$id/$revision", version, path)
     return version to resource
   }
 
@@ -147,7 +194,7 @@ object ModuleResourceStore {
     ModuleByteCache.get(key)?.let {
       return it
     }
-    if (!permits.tryAcquire()) throw ModuleFileFailure(ModuleFileStatus.BUSY)
+    if (!acquirePermit()) throw ModuleFileFailure(ModuleFileStatus.BUSY)
     try {
       val data = ByteArray(size)
       RandomAccessFile(
