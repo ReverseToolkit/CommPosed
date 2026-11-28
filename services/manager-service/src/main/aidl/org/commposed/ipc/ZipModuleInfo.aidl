@@ -9,6 +9,7 @@ parcelable ZipModuleInfo {
     String revision;
     @nullable String publishedRevision;
     @nullable String icon;
+    @nullable String config;
     int minApiVersion;
     int targetApiVersion;
     boolean staticScope;

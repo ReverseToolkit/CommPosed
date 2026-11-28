@@ -87,6 +87,14 @@ class ModuleDataService(
     }
   }
 
+  override fun watch(
+    area: Int,
+    prefix: String,
+    listener: org.commposed.ipc.IModuleDataListener,
+  ) = request {
+    ModuleDataStore.watch(owner, moduleId, ns(area), prefix, listener)
+  }
+
   override fun release(token: String) {
     if (!authenticate()) throw SecurityException("Data capability belongs to another process")
     ModuleDataStore.execute { ModuleDataStore.release(owner, token) }

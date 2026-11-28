@@ -1,6 +1,13 @@
 package org.commposed.daemon.data
 
+import android.os.Bundle
+import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.system.Os
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.file.Files
@@ -10,6 +17,11 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+import org.commposed.daemon.utils.getRealUsers
+import org.commposed.ipc.IModuleDataListener
 import org.commposed.ipc.ModuleDataFile
 import org.commposed.ipc.ModuleDataResult
 
@@ -44,10 +56,28 @@ object ModuleDataStore {
     val granted: () -> Boolean,
   )
 
+  private data class Watch(
+    val token: String,
+    val owner: String,
+    val moduleId: String,
+    val namespace: ModuleDatabase.DataNamespace,
+    val prefix: String,
+    val listener: IModuleDataListener,
+    val deathRecipient: IBinder.DeathRecipient,
+  ) {
+    fun matches(ns: ModuleDatabase.DataNamespace, path: String): Boolean {
+      if (namespace != ns) return false
+      if (prefix.isEmpty()) return true
+      val normalized = prefix.removeSuffix("/")
+      return path == normalized || path.startsWith("$normalized/")
+    }
+  }
+
   private val exports = mutableMapOf<String, Export>()
   private var exportsInitialized = false
   private val reads = mutableMapOf<String, Lease>()
   private val writes = mutableMapOf<String, Lease>()
+  private val watches = mutableMapOf<String, Watch>()
   private var cachedGlobalBytes: Long? = null
   private val cachedUserBytes = mutableMapOf<Path, Long>()
   private val maintenance = Executors.newSingleThreadScheduledExecutor()
@@ -382,6 +412,7 @@ object ModuleDataStore {
     writes.remove(token)
     if (old != null) deleteUnusedBlob(lease.moduleId, old)
     invalidateStorageCache()
+    notifyWatches(lease.namespace, lease.path, file)
     return result(file = file)
   }
 
@@ -396,10 +427,56 @@ object ModuleDataStore {
     if (!ModuleDatabase.deleteDataFile(old, expected)) fail(ModuleFileStatus.CONFLICT)
     deleteUnusedBlob(moduleId, old)
     invalidateStorageCache()
+    notifyWatches(ns, path, null)
     return result()
   }
 
+  internal fun watch(
+    owner: String,
+    moduleId: String,
+    ns: ModuleDatabase.DataNamespace,
+    prefix: String,
+    listener: IModuleDataListener,
+  ): ModuleDataResult {
+    if (prefix.isNotEmpty()) checkPath(prefix.removeSuffix("/"))
+    if (
+      watches.size >= 256 ||
+        watches.values.count { it.owner.substringBefore('/') == owner.substringBefore('/') } >= 16
+    )
+      fail(ModuleFileStatus.BUSY)
+    val token = UUID.randomUUID().toString()
+    val binder = listener.asBinder()
+    val death =
+      IBinder.DeathRecipient {
+        synchronized(lock) { release(owner, token) }
+      }
+    runCatching { binder.linkToDeath(death, 0) }
+      .onFailure { fail(ModuleFileStatus.IO_ERROR) }
+    watches[token] = Watch(token, owner, moduleId, ns, prefix, listener, death)
+    return result(token = token)
+  }
+
+  private fun notifyWatches(
+    ns: ModuleDatabase.DataNamespace,
+    path: String,
+    file: ModuleDatabase.DataFile?,
+  ) {
+    val matching = watches.values.filter { it.matches(ns, path) }.toList()
+    if (matching.isEmpty()) return
+    val parcel = file?.parcel()
+    for (watch in matching) {
+      runCatching { watch.listener.onFileChanged(ns.area, path, parcel) }
+        .onFailure { release(watch.owner, watch.token) }
+    }
+  }
+
   internal fun release(owner: String, token: String) {
+    watches[token]
+      ?.takeIf { it.owner == owner }
+      ?.let {
+        watches.remove(token)
+        runCatching { it.listener.asBinder().unlinkToDeath(it.deathRecipient, 0) }
+      }
     exports[token]?.takeIf { it.owner == owner }?.let {
       check(!Files.exists(it.directory) || it.directory.toFile().deleteRecursively()) { "Cannot remove export" }
       exports.remove(token)
@@ -424,7 +501,9 @@ object ModuleDataStore {
 
   fun releaseOwner(owner: String) =
     synchronized(lock) {
-      (exports.filterValues { it.owner == owner }.keys + reads.filterValues { it.owner == owner }.keys +
+      (watches.filterValues { it.owner == owner }.keys +
+          exports.filterValues { it.owner == owner }.keys +
+          reads.filterValues { it.owner == owner }.keys +
           writes.filterValues { it.owner == owner }.keys)
         .toList()
         .forEach { release(owner, it) }
@@ -473,6 +552,8 @@ object ModuleDataStore {
   fun removeUser(userId: Int) =
     synchronized(lock) {
       if (userId < 0) return@synchronized
+      watches.filterValues { it.namespace.user.startsWith("$userId-") }.toMap()
+        .forEach { (token, watch) -> release(watch.owner, token) }
       exports.filterValues { it.namespace.user.startsWith("$userId-") }.toMap()
         .forEach { (token, lease) -> release(lease.owner, token) }
       (reads + writes)
@@ -514,6 +595,11 @@ object ModuleDataStore {
       if (userId < 0) return@synchronized false
       fun matchesHost(ns: ModuleDatabase.DataNamespace) =
         host == null || (ns.area == 1 && ns.host == host)
+      watches.filterValues {
+        it.namespace.mid == record.mid &&
+          it.namespace.user.startsWith("$userId-") &&
+          matchesHost(it.namespace)
+      }.toMap().forEach { (token, watch) -> release(watch.owner, token) }
       exports.filterValues {
         it.namespace.mid == record.mid &&
           it.namespace.user.startsWith("$userId-") &&
@@ -533,6 +619,8 @@ object ModuleDataStore {
 
   fun removeModule(moduleId: String) =
     synchronized(lock) {
+      watches.filterValues { it.moduleId == moduleId }.toMap()
+        .forEach { (token, watch) -> release(watch.owner, token) }
       exports.filterValues { it.moduleId == moduleId }.toMap()
         .forEach { (token, lease) -> release(lease.owner, token) }
       (reads + writes)
@@ -542,4 +630,305 @@ object ModuleDataStore {
       invalidateStorageCache()
       Unit
     }
+
+  private fun resolveUserIdentity(userId: Int): String? {
+    if (userId < 0) return null
+    if (userId == 0) return "0-0"
+    val serial =
+      org.commposed.daemon.system.userManager
+        ?.getRealUsers()
+        ?.firstOrNull { it.id == userId }
+        ?.serialNumber ?: return null
+    return "$userId-$serial"
+  }
+
+  fun exportArchive(
+    moduleId: String,
+    userId: Int,
+    host: String?,
+    outputFd: ParcelFileDescriptor,
+  ): Boolean =
+    outputFd.use { pfd ->
+      runCatching {
+          execute {
+            val record =
+              ModuleDatabase.moduleRecord(moduleId)?.takeIf { it.source == 1 } ?: return@execute false
+            if (userId < 0) return@execute false
+            val targetHost = host?.trim()?.takeIf { it.isNotEmpty() }
+            ZipOutputStream(ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(pfd.fileDescriptor))).use { zip ->
+              val manifest =
+                JsonObject().apply {
+                  addProperty("formatVersion", 1)
+                  addProperty("moduleId", moduleId)
+                  addProperty("userId", userId)
+                  if (targetHost != null) addProperty("host", targetHost)
+                }
+              zip.putNextEntry(ZipEntry("manifest.json"))
+              zip.write(manifest.toString().toByteArray(Charsets.UTF_8))
+              zip.closeEntry()
+
+              if (targetHost == null) {
+                for (group in PreferenceStore.getModulePrefGroups(moduleId, userId)) {
+                  val prefs = PreferenceStore.getEffectiveModulePrefs(moduleId, userId, group)
+                  if (prefs.isEmpty()) continue
+                  val groupObj = JsonObject()
+                  for ((k, v) in prefs) {
+                    val entryObj = JsonObject()
+                    when (v) {
+                      is Boolean -> {
+                        entryObj.addProperty("type", "boolean")
+                        entryObj.addProperty("value", v)
+                      }
+                      is Int -> {
+                        entryObj.addProperty("type", "int")
+                        entryObj.addProperty("value", v)
+                      }
+                      is Long -> {
+                        entryObj.addProperty("type", "long")
+                        entryObj.addProperty("value", v)
+                      }
+                      is Float -> {
+                        entryObj.addProperty("type", "float")
+                        entryObj.addProperty("value", v)
+                      }
+                      is String -> {
+                        entryObj.addProperty("type", "string")
+                        entryObj.addProperty("value", v)
+                      }
+                      is Set<*> -> {
+                        entryObj.addProperty("type", "string_set")
+                        val arr = JsonArray()
+                        v.forEach { elem -> if (elem != null) arr.add(elem.toString()) }
+                        entryObj.add("value", arr)
+                      }
+                      else -> continue
+                    }
+                    groupObj.add(k, entryObj)
+                  }
+                  zip.putNextEntry(ZipEntry("preferences/$group.json"))
+                  zip.write(groupObj.toString().toByteArray(Charsets.UTF_8))
+                  zip.closeEntry()
+                }
+              }
+
+              val files = ModuleDatabase.userDataFiles(record.mid, userId, targetHost)
+              val buffer = ByteArray(65536)
+              for (file in files) {
+                val blobFile = blob(moduleId, file).toFile()
+                if (!blobFile.isFile) continue
+                val entryName =
+                  if (file.namespace.area == 0) "shared/${file.path}"
+                  else "hosts/${file.namespace.host}/${file.path}"
+                zip.putNextEntry(ZipEntry(entryName))
+                blobFile.inputStream().use { input ->
+                  while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    zip.write(buffer, 0, count)
+                  }
+                }
+                zip.closeEntry()
+              }
+              zip.finish()
+            }
+            true
+          }
+        }
+        .getOrDefault(false)
+    }
+
+  fun importArchive(
+    moduleId: String,
+    userId: Int,
+    host: String?,
+    inputFd: ParcelFileDescriptor,
+  ): Boolean =
+    inputFd.use { pfd ->
+      runCatching {
+          execute {
+            val record =
+              ModuleDatabase.moduleRecord(moduleId)?.takeIf { it.source == 1 } ?: return@execute false
+            val userIdentity = resolveUserIdentity(userId) ?: return@execute false
+            val targetHost = host?.trim()?.takeIf { it.isNotEmpty() }
+            val tempZip = Files.createTempFile(FileSystem.stagingPath, "data-import-", ".zip").toFile()
+            try {
+              ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(pfd.fileDescriptor)).use { input ->
+                tempZip.outputStream().use { output ->
+                  val buffer = ByteArray(65536)
+                  var total = 0L
+                  while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    check(total <= USER_QUOTA) { "Data archive exceeds quota" }
+                    output.write(buffer, 0, count)
+                  }
+                }
+              }
+              ZipFile(tempZip).use { zip ->
+                val entries = zip.entries().toList()
+                check(entries.size <= 4096) { "Too many entries in data archive" }
+                zip.getEntry("manifest.json")?.let { manifestEntry ->
+                  val root =
+                    JsonParser.parseString(
+                        zip.getInputStream(manifestEntry).use { it.readBytes().toString(Charsets.UTF_8) }
+                      )
+                      .asJsonObject
+                  val archivedId = root.get("moduleId")?.takeIf { it.isJsonPrimitive }?.asString
+                  check(archivedId == null || archivedId == moduleId) {
+                    "Archive belongs to $archivedId, expected $moduleId"
+                  }
+                }
+                var expandedTotal = 0L
+                val buffer = ByteArray(65536)
+                for (entry in entries) {
+                  if (entry.isDirectory || entry.name == "manifest.json") continue
+                  check(ZipModuleArchive.validPath(entry.name)) { "Invalid archive entry path" }
+                  when {
+                    entry.name.startsWith("preferences/") && entry.name.endsWith(".json") -> {
+                      if (targetHost != null) continue
+                      val group = entry.name.removePrefix("preferences/").removeSuffix(".json")
+                      check(group.isNotEmpty() && '/' !in group) { "Invalid preference group" }
+                      val jsonBytes =
+                        zip.getInputStream(entry).use { input ->
+                          val out = java.io.ByteArrayOutputStream()
+                          while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            out.write(buffer, 0, count)
+                            check(out.size() <= 65536) { "Preferences entry too large" }
+                          }
+                          out.toByteArray()
+                        }
+                      val root = JsonParser.parseString(jsonBytes.toString(Charsets.UTF_8)).asJsonObject
+                      val putMap = HashMap<String, Any>()
+                      for ((key, elem) in root.entrySet()) {
+                        val parsed: Any =
+                          if (elem.isJsonObject && elem.asJsonObject.has("type")) {
+                            val obj = elem.asJsonObject
+                            val v = obj.get("value") ?: continue
+                            when (obj.get("type").asString) {
+                              "boolean" -> v.asBoolean
+                              "int" -> v.asInt
+                              "long" -> v.asLong
+                              "float" -> v.asFloat
+                              "string" -> v.asString
+                              "string_set" ->
+                                java.util.HashSet(v.asJsonArray.map { it.asString })
+                              else -> continue
+                            }
+                          } else if (elem.isJsonPrimitive) {
+                            val p = elem.asJsonPrimitive
+                            when {
+                              p.isBoolean -> p.asBoolean
+                              p.isNumber -> p.asLong
+                              else -> p.asString
+                            }
+                          } else if (elem.isJsonArray) {
+                            java.util.HashSet(elem.asJsonArray.map { it.asString })
+                          } else continue
+                        putMap[key] = parsed
+                      }
+                      val diff = Bundle().apply { putSerializable("put", putMap) }
+                      check(PreferenceStore.applyModulePreferenceDiff(moduleId, userId, group, diff)) {
+                        "Rejected preferences for group $group"
+                      }
+                    }
+                    entry.name.startsWith("shared/") -> {
+                      if (targetHost != null) continue
+                      val logicalPath = entry.name.removePrefix("shared/")
+                      checkPath(logicalPath)
+                      val ns = ModuleDatabase.DataNamespace(record.mid, userIdentity, 0, "")
+                      expandedTotal += importFileEntry(zip, entry, moduleId, ns, logicalPath, expandedTotal)
+                    }
+                    entry.name.startsWith("hosts/") -> {
+                      val rest = entry.name.removePrefix("hosts/")
+                      val slash = rest.indexOf('/')
+                      check(slash > 0) { "Invalid host data entry" }
+                      val entryHost = rest.substring(0, slash)
+                      val logicalPath = rest.substring(slash + 1)
+                      if (targetHost != null && entryHost != targetHost) continue
+                      check(entryHost == "system" || ZipModuleArchive.moduleIdPattern.matches(entryHost)) {
+                        "Invalid host package $entryHost"
+                      }
+                      checkPath(logicalPath)
+                      val ns = ModuleDatabase.DataNamespace(record.mid, userIdentity, 1, entryHost)
+                      expandedTotal += importFileEntry(zip, entry, moduleId, ns, logicalPath, expandedTotal)
+                    }
+                  }
+                }
+              }
+              invalidateStorageCache()
+              true
+            } finally {
+              tempZip.delete()
+            }
+          }
+        }
+        .getOrDefault(false)
+    }
+
+  private fun importFileEntry(
+    zip: ZipFile,
+    entry: ZipEntry,
+    moduleId: String,
+    ns: ModuleDatabase.DataNamespace,
+    logicalPath: String,
+    expandedSoFar: Long,
+  ): Long {
+    val userRoot = FileSystem.moduleDataPath.resolve(moduleId).resolve(ns.user)
+    val stagingDir = namespaceRoot(moduleId, ns).resolve("staging")
+    ZipModuleInstaller.privateDirectory(stagingDir)
+    val tempFile = Files.createTempFile(stagingDir, "import-", ".tmp")
+    try {
+      var size = 0L
+      val buffer = ByteArray(65536)
+      zip.getInputStream(entry).use { input ->
+        FileOutputStream(tempFile.toFile()).use { output ->
+          while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            size += count
+            check(size <= ZipModuleArchive.MAX_FILE && expandedSoFar + size <= USER_QUOTA) {
+              "Imported file exceeds quota"
+            }
+            output.write(buffer, 0, count)
+          }
+          output.fd.sync()
+        }
+      }
+      val cost = maxOf(4096L, ((size + 4095) / 4096) * 4096)
+      invalidateStorageCache()
+      if (
+        storageBytes(userRoot) + exportBytes(moduleId, ns.user) > USER_QUOTA ||
+          storageBytes(FileSystem.moduleDataPath) + exportBytes() > GLOBAL_QUOTA
+      ) {
+        fail(ModuleFileStatus.QUOTA_EXCEEDED)
+      }
+      val blobsDir = namespaceRoot(moduleId, ns).resolve("blobs")
+      ZipModuleInstaller.privateDirectory(blobsDir)
+      val blobName = UUID.randomUUID().toString()
+      val destination = blobsDir.resolve(blobName)
+      val dataFile =
+        ModuleDatabase.DataFile(
+          ns,
+          logicalPath,
+          blobName,
+          UUID.randomUUID().toString(),
+          size,
+          ZipModuleArchive.digest(tempFile.toFile()),
+        )
+      Files.move(tempFile, destination, StandardCopyOption.ATOMIC_MOVE)
+      ZipModuleInstaller.syncDirectory(blobsDir)
+      val previous = ModuleDatabase.forcePutDataFile(dataFile)
+      if (previous != null && previous.blob != blobName) {
+        deleteUnusedBlob(moduleId, previous)
+      }
+      invalidateStorageCache()
+      notifyWatches(ns, logicalPath, dataFile)
+      return cost
+    } finally {
+      Files.deleteIfExists(tempFile)
+    }
+  }
 }

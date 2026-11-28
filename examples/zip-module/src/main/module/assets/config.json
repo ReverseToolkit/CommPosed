@@ -1,0 +1,38 @@
+{
+  "formatVersion": 1,
+  "groups": [
+    {
+      "name": "default",
+      "title": "General",
+      "fields": [
+        {
+          "key": "enabled_hook",
+          "type": "boolean",
+          "title": "Enable Hook",
+          "description": "Toggle the example hook at runtime",
+          "default": true
+        },
+        {
+          "key": "sample_rate",
+          "type": "int",
+          "title": "Sample Rate",
+          "description": "Sampling percentage (1-100)",
+          "default": 50,
+          "min": 1,
+          "max": 100
+        },
+        {
+          "key": "mode",
+          "type": "select",
+          "title": "Mode",
+          "default": "balanced",
+          "options": [
+            { "value": "fast", "label": "Fast" },
+            { "value": "balanced", "label": "Balanced" },
+            { "value": "strict", "label": "Strict" }
+          ]
+        }
+      ]
+    }
+  ]
+}

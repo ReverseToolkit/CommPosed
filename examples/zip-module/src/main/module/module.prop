@@ -10,3 +10,4 @@ targetApiVersion=102
 staticScope=false
 autoHotReload=false
 exceptionMode=protective
+config=assets/config.json

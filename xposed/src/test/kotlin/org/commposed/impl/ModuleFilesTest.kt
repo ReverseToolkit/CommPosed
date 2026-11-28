@@ -158,4 +158,142 @@ class ModuleFilesTest {
         assertNull(cache.get("a"))
         assertNull(cache.get("empty1"))
     }
+
+    @Test
+    fun preferencesAndWatchSupportCasRetryAndLiveReload() {
+        var storedBytes = ByteArray(0)
+        var storedVersion = ""
+        var conflictOnce = true
+        var activeListener: org.commposed.ipc.IModuleDataListener? = null
+        var releasedWatch = false
+
+        val service =
+            java.lang.reflect.Proxy.newProxyInstance(
+                org.commposed.ipc.IModuleDataService::class.java.classLoader,
+                arrayOf(org.commposed.ipc.IModuleDataService::class.java),
+            ) { _, method, args ->
+                when (method.name) {
+                    "stat" ->
+                        org.commposed.ipc.ModuleDataResult().apply {
+                            if (storedVersion.isEmpty()) {
+                                status = 1
+                            } else {
+                                status = 0
+                                file =
+                                    org.commposed.ipc.ModuleDataFile().apply {
+                                        path = args!![1] as String
+                                        size = storedBytes.size.toLong()
+                                        sha256 = "sha"
+                                        version = storedVersion
+                                    }
+                            }
+                        }
+                    "openRead" ->
+                        org.commposed.ipc.ModuleDataResult().apply {
+                            if (storedVersion.isEmpty()) {
+                                status = 1
+                            } else {
+                                status = 0
+                                token = "read-token"
+                                file =
+                                    org.commposed.ipc.ModuleDataFile().apply {
+                                        path = args!![1] as String
+                                        size = storedBytes.size.toLong()
+                                        sha256 = "sha"
+                                        version = storedVersion
+                                    }
+                            }
+                        }
+                    "read" ->
+                        org.commposed.ipc.ModuleDataResult().apply {
+                            status = 0
+                            data = storedBytes
+                        }
+                    "beginWrite" ->
+                        org.commposed.ipc.ModuleDataResult().apply {
+                            val expected = args!![2] as String
+                            if (conflictOnce) {
+                                conflictOnce = false
+                                storedVersion = "v1"
+                                storedBytes = """{"count":5,"flag":false}""".toByteArray()
+                            }
+                            if (expected != storedVersion) {
+                                status = 6 // CONFLICT
+                            } else {
+                                status = 0
+                                token = "write-token"
+                            }
+                        }
+                    "write" ->
+                        org.commposed.ipc.ModuleDataResult().apply {
+                            status = 0
+                            storedBytes = args!![2] as ByteArray
+                        }
+                    "commit" ->
+                        org.commposed.ipc.ModuleDataResult().apply {
+                            status = 0
+                            storedVersion = if (storedVersion == "v1") "v2" else "v1"
+                            file =
+                                org.commposed.ipc.ModuleDataFile().apply {
+                                    path = "settings/prefs.json"
+                                    size = storedBytes.size.toLong()
+                                    sha256 = "sha"
+                                    version = storedVersion
+                                }
+                        }
+                    "watch" ->
+                        org.commposed.ipc.ModuleDataResult().apply {
+                            status = 0
+                            token = "watch-token"
+                            activeListener = args!![2] as org.commposed.ipc.IModuleDataListener
+                        }
+                    "release" -> {
+                        if (args!![0] == "watch-token") releasedWatch = true
+                        null
+                    }
+                    else -> throw AssertionError("Unexpected method: ${method.name}")
+                }
+            } as org.commposed.ipc.IModuleDataService
+
+        val data = ModuleStorageClient(service).sharedData()
+        val prefs = data.openPreferences("settings/prefs.json")
+        assertFalse(prefs.contains("count"))
+
+        // First write encounters a simulated concurrent creation (v1 with count=5) and retries CAS.
+        val info =
+            prefs.update { editor ->
+                editor
+                    .putInt("count", prefs.getInt("count", 0) + 10)
+                    .putBoolean("flag", true)
+                    .putString("name", "CommPosed \"ZIP\"")
+                    .putStringSet("tags", setOf("alpha", "beta"))
+                    .putDouble("ratio", 1.5)
+            }
+        assertEquals("v2", info.version)
+        assertEquals(15, prefs.getInt("count", 0))
+        assertTrue(prefs.getBoolean("flag", false))
+        assertEquals("CommPosed \"ZIP\"", prefs.getString("name", null))
+        assertEquals(setOf("alpha", "beta"), prefs.getStringSet("tags", null))
+        assertEquals(1.5, prefs.getDouble("ratio", 0.0), 1e-6)
+
+        var notified = 0
+        val handle = prefs.watch { notified++ }
+        storedBytes = """{"count":99,"flag":false}""".toByteArray()
+        storedVersion = "v3"
+        activeListener!!.onFileChanged(
+            0,
+            "settings/prefs.json",
+            org.commposed.ipc.ModuleDataFile().apply {
+                path = "settings/prefs.json"
+                size = storedBytes.size.toLong()
+                sha256 = "sha"
+                version = "v3"
+            },
+        )
+        assertEquals(1, notified)
+        assertEquals(99, prefs.getInt("count", 0))
+        assertFalse(prefs.getBoolean("flag", true))
+        handle.close()
+        assertTrue(releasedWatch)
+    }
 }

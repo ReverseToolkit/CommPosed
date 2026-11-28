@@ -65,4 +65,12 @@
     <string name="zip_host_package">Host package name</string>
     <string name="zip_technical">Technical information</string>
     <string name="zip_published_revision">Published revision: %1$s</string>
+    <string name="zip_config">Module settings</string>
+    <string name="zip_config_save">Save settings</string>
+    <string name="zip_config_reset">Reset group to defaults</string>
+    <string name="zip_config_saved">Settings saved and pushed to running processes.</string>
+    <string name="zip_export_data">Export data &amp; settings</string>
+    <string name="zip_import_data">Import data &amp; settings</string>
+    <string name="zip_export_done">Data exported successfully.</string>
+    <string name="zip_import_done">Data imported successfully.</string>
 </resources>

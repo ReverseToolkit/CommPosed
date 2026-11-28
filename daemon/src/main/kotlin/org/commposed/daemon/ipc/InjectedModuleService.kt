@@ -26,6 +26,17 @@ private const val TAG = "CommPosedInjectedModuleService"
  */
 class InjectedModuleService(private val packageName: String) : IModuleService.Stub() {
 
+  companion object {
+    private val instances = ConcurrentHashMap<String, InjectedModuleService>()
+
+    fun forModule(packageName: String): InjectedModuleService =
+      instances.computeIfAbsent(packageName) { InjectedModuleService(it) }
+
+    fun notifyUpdated(packageName: String, group: String, userId: Int, diff: Bundle) {
+      instances[packageName]?.onUpdateRemotePreferences(group, userId, diff)
+    }
+  }
+
   // Tracks active RemotePreferenceCallbacks linked by config group. Preferences are stored per
   // Android user, so a registration is only interested in updates made by its own user.
   private data class Subscriber(val userId: Int, val callback: IRemotePreferenceCallback)
@@ -47,7 +58,7 @@ class InjectedModuleService(private val packageName: String) : IModuleService.St
     val bundle = Bundle()
     val userId = Binder.getCallingUid() / PER_USER_RANGE
     bundle.putSerializable(
-        "map", PreferenceStore.getModulePrefs(packageName, userId, group) as Serializable)
+        "map", PreferenceStore.getEffectiveModulePrefs(packageName, userId, group) as Serializable)
 
     if (callback != null) {
       val groupCallbacks = callbacks.getOrPut(group) { ConcurrentHashMap.newKeySet() }

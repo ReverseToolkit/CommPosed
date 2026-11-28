@@ -26,6 +26,259 @@ object ZipModuleArchive {
 
   data class Resource(val path: String, val blob: String, val size: Long, val sha256: String)
 
+  data class ConfigOption(val value: String, val label: String)
+
+  data class ConfigField(
+    val key: String,
+    val type: String,
+    val title: String,
+    val description: String = "",
+    val defaultValue: Any? = null,
+    val min: Long? = null,
+    val max: Long? = null,
+    val options: List<ConfigOption> = emptyList(),
+  )
+
+  data class ConfigGroup(
+    val name: String,
+    val title: String,
+    val fields: List<ConfigField>,
+  )
+
+  data class ConfigSchema(
+    val formatVersion: Int,
+    val groups: List<ConfigGroup>,
+  ) {
+    fun group(name: String): ConfigGroup? = groups.firstOrNull { it.name == name }
+
+    fun defaultsFor(groupName: String): Map<String, Any> {
+      val group = group(groupName) ?: return emptyMap()
+      return buildMap {
+        for (field in group.fields) {
+          val value = field.defaultValue ?: continue
+          put(
+            field.key,
+            if (value is Set<*>) java.util.HashSet(value.map { it.toString() }) else value,
+          )
+        }
+      }
+    }
+
+    fun coerceValue(field: ConfigField, raw: Any?): Any? {
+      if (raw == null) return null
+      return when (field.type) {
+        "boolean" ->
+          when (raw) {
+            is Boolean -> raw
+            is String -> raw.toBooleanStrictOrNull() ?: throw IOException("Invalid boolean for ${field.key}")
+            else -> throw IOException("Invalid boolean for ${field.key}")
+          }
+        "int" -> {
+          val n =
+            when (raw) {
+              is Number -> raw.toLong()
+              is String -> raw.toLongOrNull() ?: throw IOException("Invalid int for ${field.key}")
+              else -> throw IOException("Invalid int for ${field.key}")
+            }
+          if (n !in Int.MIN_VALUE..Int.MAX_VALUE) throw IOException("Int out of range for ${field.key}")
+          if (field.min != null && n < field.min || field.max != null && n > field.max)
+            throw IOException("Value for ${field.key} out of bounds")
+          n.toInt()
+        }
+        "long" -> {
+          val n =
+            when (raw) {
+              is Number -> raw.toLong()
+              is String -> raw.toLongOrNull() ?: throw IOException("Invalid long for ${field.key}")
+              else -> throw IOException("Invalid long for ${field.key}")
+            }
+          if (field.min != null && n < field.min || field.max != null && n > field.max)
+            throw IOException("Value for ${field.key} out of bounds")
+          n
+        }
+        "float" -> {
+          val f =
+            when (raw) {
+              is Number -> raw.toFloat()
+              is String -> raw.toFloatOrNull() ?: throw IOException("Invalid float for ${field.key}")
+              else -> throw IOException("Invalid float for ${field.key}")
+            }
+          if (!f.isFinite()) throw IOException("Non-finite float for ${field.key}")
+          f
+        }
+        "string" -> {
+          val s = raw as? String ?: raw.toString()
+          if (field.max != null && s.length > field.max)
+            throw IOException("String for ${field.key} exceeds max length ${field.max}")
+          s
+        }
+        "select" -> {
+          val s = raw as? String ?: throw IOException("Invalid select value for ${field.key}")
+          if (field.options.none { it.value == s })
+            throw IOException("Unknown option '$s' for ${field.key}")
+          s
+        }
+        "multi_select" -> {
+          val items =
+            when (raw) {
+              is Collection<*> -> raw.map { it?.toString() ?: throw IOException("Null option") }
+              is Array<*> -> raw.map { it?.toString() ?: throw IOException("Null option") }
+              is String ->
+                if (raw.isBlank()) emptyList() else raw.split(',').map { it.trim() }
+              else -> throw IOException("Invalid multi_select value for ${field.key}")
+            }
+          val allowed = field.options.mapTo(hashSetOf()) { it.value }
+          if (items.any { it !in allowed })
+            throw IOException("Unknown option in ${field.key}")
+          java.util.HashSet(items)
+        }
+        else -> throw IOException("Unsupported field type: ${field.type}")
+      }
+    }
+  }
+
+  private val configKeyPattern = Regex("[A-Za-z0-9_.-]{1,128}")
+
+  fun parseConfigSchema(json: String): ConfigSchema {
+    val root =
+      try {
+        com.google.gson.JsonParser.parseString(json).asJsonObject
+      } catch (e: Exception) {
+        throw IOException("Malformed config schema JSON", e)
+      }
+    requireArchive(
+      root.get("formatVersion")?.takeIf { it.isJsonPrimitive }?.asInt == 1,
+      "Unsupported config schema formatVersion",
+    )
+    val groupsArray =
+      root.get("groups")?.takeIf { it.isJsonArray }?.asJsonArray
+        ?: throw IOException("Missing config groups")
+    requireArchive(groupsArray.size() in 1..32, "Config schema must declare 1..32 groups")
+    val groupNames = mutableSetOf<String>()
+    val groups =
+      groupsArray.map { groupElem ->
+        requireArchive(groupElem.isJsonObject, "Invalid config group")
+        val g = groupElem.asJsonObject
+        val name =
+          g.get("name")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+        requireArchive(
+          configKeyPattern.matches(name) && groupNames.add(name),
+          "Invalid or duplicate config group name: $name",
+        )
+        val title =
+          g.get("title")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() }
+            ?: name
+        val fieldsArray =
+          g.get("fields")?.takeIf { it.isJsonArray }?.asJsonArray
+            ?: throw IOException("Missing fields in config group $name")
+        requireArchive(fieldsArray.size() in 1..128, "Config group $name must declare 1..128 fields")
+        val fieldKeys = mutableSetOf<String>()
+        val fields =
+          fieldsArray.map { fieldElem ->
+            requireArchive(fieldElem.isJsonObject, "Invalid config field in $name")
+            val f = fieldElem.asJsonObject
+            val key = f.get("key")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            requireArchive(
+              configKeyPattern.matches(key) && fieldKeys.add(key),
+              "Invalid or duplicate config field key: $key",
+            )
+            val type = f.get("type")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            requireArchive(
+              type in setOf("boolean", "int", "long", "float", "string", "select", "multi_select"),
+              "Unsupported config field type '$type' for $key",
+            )
+            val fieldTitle =
+              f.get("title")
+                ?.takeIf { it.isJsonPrimitive }
+                ?.asString
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() } ?: key
+            val description =
+              f.get("description")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            val min =
+              f.get("min")?.takeIf { !it.isJsonNull }?.let {
+                requireArchive(it.isJsonPrimitive && it.asJsonPrimitive.isNumber, "Invalid min for $key")
+                it.asLong
+              }
+            val max =
+              f.get("max")?.takeIf { !it.isJsonNull }?.let {
+                requireArchive(it.isJsonPrimitive && it.asJsonPrimitive.isNumber, "Invalid max for $key")
+                it.asLong
+              }
+            requireArchive(min == null || max == null || min <= max, "min > max for $key")
+            val options =
+              if (type in setOf("select", "multi_select")) {
+                val optsArray =
+                  f.get("options")?.takeIf { it.isJsonArray }?.asJsonArray
+                    ?: throw IOException("Missing options for $key")
+                requireArchive(optsArray.size() in 1..128, "Invalid options count for $key")
+                val optValues = mutableSetOf<String>()
+                optsArray.map { optElem ->
+                  requireArchive(optElem.isJsonObject, "Invalid option for $key")
+                  val o = optElem.asJsonObject
+                  val v = o.get("value")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                  requireArchive(v.isNotEmpty() && optValues.add(v), "Invalid or duplicate option value in $key")
+                  val l =
+                    o.get("label")
+                      ?.takeIf { it.isJsonPrimitive }
+                      ?.asString
+                      ?.trim()
+                      ?.takeIf { it.isNotEmpty() } ?: v
+                  ConfigOption(v, l)
+                }
+              } else emptyList()
+            val rawDefault: Any? =
+              f.get("default")?.takeIf { !it.isJsonNull }?.let { defElem ->
+                when (type) {
+                  "boolean" -> {
+                    requireArchive(
+                      defElem.isJsonPrimitive && defElem.asJsonPrimitive.isBoolean,
+                      "Invalid boolean default for $key",
+                    )
+                    defElem.asBoolean
+                  }
+                  "int",
+                  "long",
+                  "float" -> {
+                    requireArchive(
+                      defElem.isJsonPrimitive && defElem.asJsonPrimitive.isNumber,
+                      "Invalid number default for $key",
+                    )
+                    defElem.asNumber
+                  }
+                  "string",
+                  "select" -> {
+                    requireArchive(
+                      defElem.isJsonPrimitive && defElem.asJsonPrimitive.isString,
+                      "Invalid string default for $key",
+                    )
+                    defElem.asString
+                  }
+                  "multi_select" -> {
+                    requireArchive(defElem.isJsonArray, "Invalid multi_select default for $key")
+                    defElem.asJsonArray.map {
+                      requireArchive(
+                        it.isJsonPrimitive && it.asJsonPrimitive.isString,
+                        "Invalid multi_select default element for $key",
+                      )
+                      it.asString
+                    }
+                  }
+                  else -> null
+                }
+              }
+            val prototype = ConfigField(key, type, fieldTitle, description, null, min, max, options)
+            val validatedDefault = prototype.let {
+              if (rawDefault == null) null
+              else ConfigSchema(1, emptyList()).coerceValue(it, rawDefault)
+            }
+            prototype.copy(defaultValue = validatedDefault)
+          }
+        ConfigGroup(name, title, fields)
+      }
+    return ConfigSchema(1, groups)
+  }
+
   data class Manifest(
     val id: String,
     val name: String,
@@ -46,6 +299,7 @@ object ZipModuleArchive {
     val revision: String,
     val resources: List<Resource>,
     val dexCount: Int,
+    val config: String? = null,
   )
 
   fun validPath(path: String): Boolean =
@@ -309,6 +563,19 @@ object ZipModuleArchive {
     requireArchive(scope.all { it == "system" || moduleIdPattern.matches(it) }, "Invalid scope")
     val icon = props.getProperty("icon")?.takeIf { it.isNotBlank() }
     requireArchive(icon == null || resources.any { it.path == icon }, "Missing module icon")
+    val explicitConfig = props.getProperty("config")?.trim()?.takeIf { it.isNotEmpty() }
+    val config =
+      explicitConfig
+        ?: listOf("META-INF/xposed/config.json", "assets/config.json").firstOrNull { candidate ->
+          resources.any { it.path == candidate }
+        }
+    if (config != null) {
+      val configResource =
+        resources.firstOrNull { it.path == config } ?: throw IOException("Missing module config")
+      requireArchive(configResource.size in 1..65536L, "Module config schema exceeds 64 KiB")
+      val configBytes = output.resolve("resources/${configResource.blob}").toFile().readBytes()
+      parseConfigSchema(utf8(configBytes))
+    }
     return Manifest(
       id,
       required("name"),
@@ -337,6 +604,7 @@ object ZipModuleArchive {
       digest(file),
       resources,
       dexes.size,
+      config,
     )
   }
 

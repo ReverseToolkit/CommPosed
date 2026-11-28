@@ -65,4 +65,12 @@
     <string name="zip_host_package">宿主包名</string>
     <string name="zip_technical">技术信息</string>
     <string name="zip_published_revision">已发布 revision：%1$s</string>
+    <string name="zip_config">模块配置</string>
+    <string name="zip_config_save">保存配置</string>
+    <string name="zip_config_reset">恢复本组默认值</string>
+    <string name="zip_config_saved">配置已保存并实时推送至运行中进程。</string>
+    <string name="zip_export_data">导出数据与配置</string>
+    <string name="zip_import_data">导入数据与配置</string>
+    <string name="zip_export_done">模块数据与配置导出成功。</string>
+    <string name="zip_import_done">模块数据与配置导入成功。</string>
 </resources>

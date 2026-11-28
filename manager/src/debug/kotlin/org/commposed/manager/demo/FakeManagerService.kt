@@ -345,6 +345,39 @@ class FakeManagerService(
 
     override fun clearZipModuleData(moduleId: String, userId: Int, hostId: String?) = false
 
+    override fun getZipModulePreferences(
+        moduleId: String,
+        userId: Int,
+        group: String,
+    ): android.os.Bundle = android.os.Bundle()
+
+    override fun updateZipModulePreferences(
+        moduleId: String,
+        userId: Int,
+        group: String,
+        diff: android.os.Bundle,
+    ) = false
+
+    override fun exportZipModuleData(
+        moduleId: String,
+        userId: Int,
+        hostId: String?,
+        zipFd: ParcelFileDescriptor,
+    ): Boolean {
+        zipFd.close()
+        return false
+    }
+
+    override fun importZipModuleData(
+        moduleId: String,
+        userId: Int,
+        hostId: String?,
+        zipFd: ParcelFileDescriptor,
+    ): Boolean {
+        zipFd.close()
+        return false
+    }
+
     override fun getIncludeNewApps(packageName: String?, userId: Int): Boolean =
         real?.getIncludeNewApps(packageName, userId) ?: false
 

@@ -198,6 +198,7 @@ object OutputFormatter {
             ModulesCommand::class,
             ScopeCommand::class,
             ConfigCommand::class,
+            ModuleConfigCommand::class,
             DatabaseCommand::class,
             LogCommand::class])
 class Cli : Callable<Int> {
@@ -330,6 +331,124 @@ class ConfigCommand {
       @Parameters(index = "1", paramLabel = "VALUE") value: String
   ): Int {
     val req = CliRequest(command = "config", action = "set", targets = listOf(key, value))
+    return OutputFormatter.print(CommPosedIPC.transmit(req), parent.json)
+  }
+}
+
+@Command(
+    name = "module-config",
+    description = ["Manage module remote preferences and ZIP module persistent data"])
+class ModuleConfigCommand {
+  @ParentCommand lateinit var parent: Cli
+
+  @Command(name = "ls", description = ["List effective remote preferences for a module"])
+  fun ls(
+      @Parameters(index = "0", paramLabel = "MODULE_ID") moduleId: String,
+      @Option(names = ["-u", "--user"], description = ["Target Android user ID (default: 0)"])
+      userId: Int = 0,
+      @Option(names = ["-g", "--group"], description = ["Preference group (default: default)"])
+      group: String = "default"
+  ): Int {
+    val req =
+        CliRequest(
+            command = "module-config",
+            action = "ls",
+            targets = listOf(moduleId),
+            options = mapOf("user" to userId, "group" to group))
+    return OutputFormatter.print(CommPosedIPC.transmit(req), parent.json)
+  }
+
+  @Command(name = "set", description = ["Set a module remote preference and hot-notify processes"])
+  fun set(
+      @Parameters(index = "0", paramLabel = "MODULE_ID") moduleId: String,
+      @Parameters(index = "1", paramLabel = "KEY") key: String,
+      @Parameters(index = "2", paramLabel = "VALUE") value: String,
+      @Option(names = ["-u", "--user"], description = ["Target Android user ID (default: 0)"])
+      userId: Int = 0,
+      @Option(names = ["-g", "--group"], description = ["Preference group (default: default)"])
+      group: String = "default",
+      @Option(
+          names = ["-t", "--type"],
+          description = ["Value type: auto|boolean|int|long|float|string|string_set"])
+      type: String = "auto"
+  ): Int {
+    val req =
+        CliRequest(
+            command = "module-config",
+            action = "set",
+            targets = listOf(moduleId, key, value),
+            options = mapOf("user" to userId, "group" to group, "type" to type))
+    return OutputFormatter.print(CommPosedIPC.transmit(req), parent.json)
+  }
+
+  @Command(name = "rm", description = ["Remove a module remote preference key"])
+  fun rm(
+      @Parameters(index = "0", paramLabel = "MODULE_ID") moduleId: String,
+      @Parameters(index = "1", paramLabel = "KEY") key: String,
+      @Option(names = ["-u", "--user"], description = ["Target Android user ID (default: 0)"])
+      userId: Int = 0,
+      @Option(names = ["-g", "--group"], description = ["Preference group (default: default)"])
+      group: String = "default"
+  ): Int {
+    val req =
+        CliRequest(
+            command = "module-config",
+            action = "rm",
+            targets = listOf(moduleId, key),
+            options = mapOf("user" to userId, "group" to group))
+    return OutputFormatter.print(CommPosedIPC.transmit(req), parent.json)
+  }
+
+  @Command(name = "files", description = ["List persistent data files of a ZIP module"])
+  fun files(
+      @Parameters(index = "0", paramLabel = "MODULE_ID") moduleId: String,
+      @Option(names = ["-u", "--user"], description = ["Target Android user ID (default: 0)"])
+      userId: Int = 0,
+      @Option(names = ["--host"], description = ["Optional host package filter"])
+      host: String = ""
+  ): Int {
+    val req =
+        CliRequest(
+            command = "module-config",
+            action = "files",
+            targets = listOf(moduleId),
+            options = mapOf("user" to userId, "host" to host))
+    return OutputFormatter.print(CommPosedIPC.transmit(req), parent.json)
+  }
+
+  @Command(name = "export", description = ["Export a ZIP module's preferences and data to a ZIP"])
+  fun export(
+      @Parameters(index = "0", paramLabel = "MODULE_ID") moduleId: String,
+      @Parameters(index = "1", paramLabel = "PATH") path: String,
+      @Option(names = ["-u", "--user"], description = ["Target Android user ID (default: 0)"])
+      userId: Int = 0,
+      @Option(names = ["--host"], description = ["Optional host package filter"])
+      host: String = ""
+  ): Int {
+    val req =
+        CliRequest(
+            command = "module-config",
+            action = "export",
+            targets = listOf(moduleId, path),
+            options = mapOf("user" to userId, "host" to host))
+    return OutputFormatter.print(CommPosedIPC.transmit(req), parent.json)
+  }
+
+  @Command(name = "import", description = ["Import a ZIP module's preferences and data from a ZIP"])
+  fun import(
+      @Parameters(index = "0", paramLabel = "MODULE_ID") moduleId: String,
+      @Parameters(index = "1", paramLabel = "PATH") path: String,
+      @Option(names = ["-u", "--user"], description = ["Target Android user ID (default: 0)"])
+      userId: Int = 0,
+      @Option(names = ["--host"], description = ["Optional host package filter"])
+      host: String = ""
+  ): Int {
+    val req =
+        CliRequest(
+            command = "module-config",
+            action = "import",
+            targets = listOf(moduleId, path),
+            options = mapOf("user" to userId, "host" to host))
     return OutputFormatter.print(CommPosedIPC.transmit(req), parent.json)
   }
 }

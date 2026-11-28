@@ -705,4 +705,38 @@ object ManagerService : IManagerService.Stub() {
 
   override fun clearZipModuleData(moduleId: String, userId: Int, hostId: String?) =
     org.commposed.daemon.data.ModuleDataStore.clear(moduleId, userId, hostId)
+
+  override fun getZipModulePreferences(moduleId: String, userId: Int, group: String): Bundle =
+    Bundle().apply {
+      if (ModuleDatabase.moduleRecord(moduleId)?.source == 1 && userId >= 0 && group.isNotBlank()) {
+        putSerializable(
+          "map",
+          java.util.HashMap(PreferenceStore.getEffectiveModulePrefs(moduleId, userId, group)),
+        )
+      }
+    }
+
+  override fun updateZipModulePreferences(
+    moduleId: String,
+    userId: Int,
+    group: String,
+    diff: Bundle,
+  ): Boolean {
+    if (ModuleDatabase.moduleRecord(moduleId)?.source != 1) return false
+    return PreferenceStore.applyModulePreferenceDiff(moduleId, userId, group, diff)
+  }
+
+  override fun exportZipModuleData(
+    moduleId: String,
+    userId: Int,
+    hostId: String?,
+    zipFd: ParcelFileDescriptor,
+  ): Boolean = org.commposed.daemon.data.ModuleDataStore.exportArchive(moduleId, userId, hostId, zipFd)
+
+  override fun importZipModuleData(
+    moduleId: String,
+    userId: Int,
+    hostId: String?,
+    zipFd: ParcelFileDescriptor,
+  ): Boolean = org.commposed.daemon.data.ModuleDataStore.importArchive(moduleId, userId, hostId, zipFd)
 }

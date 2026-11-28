@@ -128,6 +128,7 @@ object ModuleDatabase {
       author = manifest.author
       revision = manifest.revision
       icon = manifest.icon
+      config = manifest.config
       publishedRevision = ConfigCache.state.modules[manifest.id]?.revision
       minApiVersion = manifest.minApiVersion
       targetApiVersion = manifest.targetApiVersion
@@ -426,6 +427,38 @@ object ModuleDatabase {
     }
   }
 
+  fun forcePutDataFile(file: DataFile): DataFile? {
+    val db = dbHelper.writableDatabase
+    db.beginTransaction()
+    try {
+      val previous = dataFile(file.namespace, file.path)
+      val values =
+        ContentValues().apply {
+          put("mid", file.namespace.mid)
+          put("user_identity", file.namespace.user)
+          put("area", file.namespace.area)
+          put("host", file.namespace.host)
+          put("path", file.path)
+          put("blob", file.blob)
+          put("version", file.version)
+          put("size", file.size)
+          put("sha256", file.sha256)
+        }
+      check(
+        db.insertWithOnConflict(
+          "module_data_files",
+          null,
+          values,
+          SQLiteDatabase.CONFLICT_REPLACE,
+        ) != -1L
+      )
+      db.setTransactionSuccessful()
+      return previous
+    } finally {
+      db.endTransaction()
+    }
+  }
+
   fun deleteDataFile(file: DataFile, expected: String): Boolean =
     dbHelper.writableDatabase.delete(
       "module_data_files",
@@ -437,6 +470,40 @@ object ModuleDatabase {
     dbHelper.readableDatabase.rawQuery("SELECT blob FROM module_data_files", null).use { cursor ->
       buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) }
     }
+
+  fun userDataFiles(mid: Long, userId: Int, host: String?): List<DataFile> =
+    dbHelper.readableDatabase
+      .rawQuery(
+        if (host == null)
+          "SELECT user_identity,area,host,path,blob,version,size,sha256 FROM module_data_files WHERE mid=? AND user_identity LIKE ? ORDER BY area,host,path"
+        else
+          "SELECT user_identity,area,host,path,blob,version,size,sha256 FROM module_data_files WHERE mid=? AND user_identity LIKE ? AND area=1 AND host=? ORDER BY path",
+        if (host == null) arrayOf(mid.toString(), "$userId-%")
+        else arrayOf(mid.toString(), "$userId-%", host),
+      )
+      .use { cursor ->
+        buildList {
+          while (cursor.moveToNext()) {
+            val ns =
+              DataNamespace(
+                mid,
+                cursor.getString(0),
+                cursor.getInt(1),
+                cursor.getString(2),
+              )
+            add(
+              DataFile(
+                ns,
+                cursor.getString(3),
+                cursor.getString(4),
+                cursor.getString(5),
+                cursor.getLong(6),
+                cursor.getString(7),
+              )
+            )
+          }
+        }
+      }
 
   fun clearData(mid: Long, userId: Int, host: String?) {
     val db = dbHelper.writableDatabase

@@ -350,7 +350,7 @@ object ConfigCache {
                   appId = appInfo.uid % PER_USER_RANGE
                   versionCode = pkgInfo.longVersionCode
                   applicationInfo = appInfo
-                  service = oldModule?.service ?: InjectedModuleService(pkgName)
+                  service = oldModule?.service ?: InjectedModuleService.forModule(pkgName)
                   code = loaded.apk
                 }
               newModules[pkgName] = module
@@ -648,7 +648,7 @@ object ConfigCache {
             // An app id, matching what the rebuild stores, so it means the same thing
             // whichever user's directory answered above.
             appId = runCatching { Os.stat(statPath).st_uid % PER_USER_RANGE }.getOrDefault(-1)
-            service = InjectedModuleService(pkgName)
+            service = InjectedModuleService.forModule(pkgName)
           }
 
         runCatching {

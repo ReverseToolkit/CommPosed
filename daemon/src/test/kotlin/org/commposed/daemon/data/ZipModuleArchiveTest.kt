@@ -224,4 +224,70 @@ class ZipModuleArchiveTest {
       }
     assertEquals(ModuleFileStatus.NOT_FOUND, failure.status)
   }
+
+  @Test
+  fun validatesAndCoercesDeclarativeConfigSchema() {
+    val schemaJson =
+      """
+      {
+        "formatVersion": 1,
+        "groups": [
+          {
+            "name": "default",
+            "title": "General",
+            "fields": [
+              { "key": "enabled", "type": "boolean", "title": "Enable", "default": true },
+              { "key": "limit", "type": "int", "title": "Limit", "default": 10, "min": 1, "max": 20 },
+              {
+                "key": "mode",
+                "type": "select",
+                "title": "Mode",
+                "default": "fast",
+                "options": [
+                  { "value": "fast", "label": "Fast" },
+                  { "value": "safe", "label": "Safe" }
+                ]
+              },
+              {
+                "key": "tags",
+                "type": "multi_select",
+                "title": "Tags",
+                "default": ["a"],
+                "options": [
+                  { "value": "a", "label": "A" },
+                  { "value": "b", "label": "B" }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+      """
+        .trimIndent()
+    val manifest =
+      validate(
+        archive(
+          properties + "\nconfig=assets/config.json",
+          extra = mapOf("assets/config.json" to schemaJson.toByteArray()),
+        )
+      )
+    assertEquals("assets/config.json", manifest.config)
+    val schema = ZipModuleArchive.parseConfigSchema(schemaJson)
+    val defaults = schema.defaultsFor("default")
+    assertEquals(true, defaults["enabled"])
+    assertEquals(10, defaults["limit"])
+    assertEquals("fast", defaults["mode"])
+    assertEquals(setOf("a"), defaults["tags"])
+
+    val limitField = schema.group("default")!!.fields.first { it.key == "limit" }
+    assertEquals(15, schema.coerceValue(limitField, "15"))
+    assertThrows(IOException::class.java) { schema.coerceValue(limitField, "25") }
+
+    rejects(
+      archive(
+        properties + "\nconfig=assets/config.json",
+        extra = mapOf("assets/config.json" to """{"formatVersion":2,"groups":[]}""".toByteArray()),
+      )
+    )
+  }
 }

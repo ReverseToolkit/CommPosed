@@ -82,6 +82,70 @@ class DaemonClient(private val serviceState: StateFlow<IManagerService?>) {
         it.clearZipModuleData(id, user, host)
     }
 
+    suspend fun zipTextResource(
+        module: org.commposed.ipc.ZipModuleInfo,
+        path: String,
+        maxBytes: Int = 65536,
+    ): Result<String?> = runIpc { service ->
+        val resources =
+            service.getZipModuleResources(module.moduleId, module.revision)
+                ?: return@runIpc null
+        val info = resources.stat(path)
+        if (info.status != 0 || info.size !in 1..maxBytes.toLong()) return@runIpc null
+        val bytes = java.io.ByteArrayOutputStream(info.size.toInt())
+        var offset = 0L
+        while (offset < info.size) {
+            val chunk =
+                resources.readChunk(path, offset, minOf(65536L, info.size - offset).toInt())
+            if (chunk.status != 0 || chunk.data.isEmpty() || chunk.data.size > info.size - offset)
+                return@runIpc null
+            bytes.write(chunk.data)
+            offset += chunk.data.size
+        }
+        bytes.toByteArray().toString(Charsets.UTF_8)
+    }
+
+    @Suppress("DEPRECATION", "UNCHECKED_CAST")
+    suspend fun getZipPreferences(
+        id: String,
+        user: Int,
+        group: String,
+    ): Result<Map<String, Any>> = runIpc { service ->
+        val bundle = service.getZipModulePreferences(id, user, group)
+        (bundle.getSerializable("map") as? Map<String, Any>).orEmpty()
+    }
+
+    suspend fun updateZipPreferences(
+        id: String,
+        user: Int,
+        group: String,
+        put: Map<String, Any> = emptyMap(),
+        delete: Set<String> = emptySet(),
+        clear: Boolean = false,
+    ): Result<Boolean> = runIpc { service ->
+        val diff =
+            android.os.Bundle().apply {
+                if (clear) putBoolean("clear", true)
+                if (delete.isNotEmpty()) putSerializable("delete", java.util.HashSet(delete))
+                if (put.isNotEmpty()) putSerializable("put", java.util.HashMap(put))
+            }
+        service.updateZipModulePreferences(id, user, group, diff)
+    }
+
+    suspend fun exportZipData(
+        id: String,
+        user: Int,
+        host: String?,
+        fd: android.os.ParcelFileDescriptor,
+    ): Result<Boolean> = runIpc { it.exportZipModuleData(id, user, host, fd) }
+
+    suspend fun importZipData(
+        id: String,
+        user: Int,
+        host: String?,
+        fd: android.os.ParcelFileDescriptor,
+    ): Result<Boolean> = runIpc { it.importZipModuleData(id, user, host, fd) }
+
     suspend fun zipIcon(module: org.commposed.ipc.ZipModuleInfo): Result<Bitmap?> =
         runIpc { service ->
             val path = module.icon ?: return@runIpc null

@@ -1,5 +1,6 @@
 package org.commposed.ipc;
 
+import org.commposed.ipc.IModuleDataListener;
 import org.commposed.ipc.ModuleDataResult;
 interface IModuleDataService {
     ModuleDataResult stat(int area, String path);
@@ -12,4 +13,5 @@ interface IModuleDataService {
     ModuleDataResult delete(int area, String path, String expectedVersion);
     void release(String token);
     ModuleDataResult leaseFile(int area, String path, long durationMillis);
+    ModuleDataResult watch(int area, String prefix, IModuleDataListener listener);
 }

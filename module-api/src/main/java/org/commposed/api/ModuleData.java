@@ -17,4 +17,21 @@ public interface ModuleData {
      * The framework owns the copy and charges it to storage quotas. Close when reading completes.
      */
     ModuleFileLease leaseFile(String path, long durationMillis) throws IOException;
+
+    /**
+     * Atomically reads, transforms, and commits (or deletes) {@code path}, retrying on
+     * {@link ModuleIOException#CONFLICT} up to {@code maxAttempts} times.
+     */
+    DataFileInfo updateBytes(String path, int maxAttempts, ModuleDataUpdater updater) throws IOException;
+
+    /**
+     * Subscribes to file commits and deletions under {@code prefix} (empty string watches the
+     * entire namespace; an exact file path or directory prefix watches matching paths).
+     */
+    AutoCloseable watch(String prefix, ModuleDataListener listener) throws IOException;
+
+    /**
+     * Opens a typed key-value configuration view backed by {@code path} in this data namespace.
+     */
+    ModulePreferences openPreferences(String path) throws IOException;
 }

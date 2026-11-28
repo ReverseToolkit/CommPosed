@@ -42,7 +42,7 @@ internal object ZipModuleRuntime {
             nonLocalizedLabel = manifest.name
             uid = -1
           }
-        service = InjectedModuleService(id)
+        service = InjectedModuleService.forModule(id)
         code =
           ModuleCode().apply {
             preLoadedDexes = dexes

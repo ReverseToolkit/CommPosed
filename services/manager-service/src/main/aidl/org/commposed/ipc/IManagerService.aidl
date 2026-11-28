@@ -89,7 +89,7 @@ interface IManagerService {
      * transaction ids follow declaration order, this number is the only thing standing between a
      * mismatched pair and a call that lands on the wrong method.</p>
      */
-    const int PROTOCOL_VERSION = 4;
+    const int PROTOCOL_VERSION = 5;
 
     /**
      * Which generation of this interface the daemon implements, never below 1.
@@ -827,4 +827,8 @@ interface IManagerService {
     boolean reloadZipModuleTarget(String moduleId, long targetId);
     long getZipModuleDataUsage(String moduleId, int userId);
     boolean clearZipModuleData(String moduleId, int userId, @nullable String hostId);
+    Bundle getZipModulePreferences(String moduleId, int userId, String group);
+    boolean updateZipModulePreferences(String moduleId, int userId, String group, in Bundle diff);
+    boolean exportZipModuleData(String moduleId, int userId, @nullable String hostId, in ParcelFileDescriptor zipFd);
+    boolean importZipModuleData(String moduleId, int userId, @nullable String hostId, in ParcelFileDescriptor zipFd);
 }

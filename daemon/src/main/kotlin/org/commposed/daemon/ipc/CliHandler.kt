@@ -26,6 +26,7 @@ object CliHandler {
             "modules" -> handleModules(request)
             "scope" -> handleScope(request)
             "config" -> handleConfig(request)
+            "module-config" -> handleModuleConfig(request)
             "db" -> handleDatabase(request)
             "log" -> handleLog(request)
             else -> throw IllegalArgumentException("Unknown command: ${request.command}")
@@ -205,6 +206,127 @@ object CliHandler {
         "Successfully set $key to $value."
       }
       else -> throw IllegalArgumentException("Unknown config action: ${request.action}")
+    }
+  }
+
+  private fun handleModuleConfig(request: CliRequest): Any {
+    val targets = request.targets
+    if (targets.isEmpty()) throw IllegalArgumentException("Module ID is required.")
+    val moduleId = targets[0]
+    val userId = (request.options["user"] as? Number)?.toInt() ?: 0
+    val group = (request.options["group"] as? String)?.ifBlank { "default" } ?: "default"
+    val host = (request.options["host"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+
+    return when (request.action) {
+      "ls" -> {
+        val prefs = PreferenceStore.getEffectiveModulePrefs(moduleId, userId, group)
+        val schemaGroup = PreferenceStore.getModuleConfigSchema(moduleId)?.group(group)
+        prefs.entries
+            .sortedBy { it.key }
+            .map { (k, v) ->
+              val field = schemaGroup?.fields?.firstOrNull { it.key == k }
+              mapOf(
+                  "KEY" to k,
+                  "TYPE" to (field?.type ?: v.javaClass.simpleName.lowercase()),
+                  "VALUE" to (if (v is Set<*>) v.joinToString(",") else v.toString()),
+                  "TITLE" to (field?.title ?: ""))
+            }
+      }
+      "set" -> {
+        if (targets.size < 3) throw IllegalArgumentException("Module ID, key, and value required.")
+        val key = targets[1]
+        val rawValue = targets[2]
+        val type = (request.options["type"] as? String)?.lowercase() ?: "auto"
+        val schema = PreferenceStore.getModuleConfigSchema(moduleId)
+        val field = schema?.group(group)?.fields?.firstOrNull { it.key == key }
+        val typedValue: Any =
+            when {
+              field != null && type == "auto" ->
+                  schema.coerceValue(field, rawValue)
+                      ?: throw IllegalArgumentException("Null value for $key")
+              type == "boolean" ->
+                  rawValue.toBooleanStrictOrNull()
+                      ?: throw IllegalArgumentException("Expected boolean true/false")
+              type == "int" ->
+                  rawValue.toIntOrNull() ?: throw IllegalArgumentException("Expected 32-bit int")
+              type == "long" ->
+                  rawValue.toLongOrNull() ?: throw IllegalArgumentException("Expected 64-bit long")
+              type == "float" ->
+                  rawValue.toFloatOrNull() ?: throw IllegalArgumentException("Expected float")
+              type == "string_set" ->
+                  java.util.HashSet(
+                      if (rawValue.isBlank()) emptyList()
+                      else rawValue.split(',').map { it.trim() })
+              type == "string" -> rawValue
+              else ->
+                  rawValue.toBooleanStrictOrNull()
+                      ?: rawValue.toIntOrNull()
+                      ?: rawValue.toLongOrNull()
+                      ?: rawValue
+            }
+        val diff =
+            android.os.Bundle().apply {
+              putSerializable("put", java.util.HashMap(mapOf(key to typedValue)))
+            }
+        if (!PreferenceStore.applyModulePreferenceDiff(moduleId, userId, group, diff)) {
+          throw IllegalArgumentException("Failed to update preference $key in $moduleId/$group")
+        }
+        "Updated $moduleId [$group] $key = $typedValue (user $userId)."
+      }
+      "rm" -> {
+        if (targets.size < 2) throw IllegalArgumentException("Module ID and key required.")
+        val key = targets[1]
+        val diff =
+            android.os.Bundle().apply {
+              putSerializable("delete", java.util.HashSet(setOf(key)))
+            }
+        if (!PreferenceStore.applyModulePreferenceDiff(moduleId, userId, group, diff)) {
+          throw IllegalArgumentException("Failed to remove preference $key in $moduleId/$group")
+        }
+        "Removed $moduleId [$group] $key (user $userId)."
+      }
+      "files" -> {
+        val record =
+            ModuleDatabase.moduleRecord(moduleId)?.takeIf { it.source == 1 }
+                ?: throw IllegalArgumentException("ZIP module not found: $moduleId")
+        ModuleDatabase.userDataFiles(record.mid, userId, host).map { file ->
+          mapOf(
+              "AREA" to (if (file.namespace.area == 0) "shared" else "host:${file.namespace.host}"),
+              "PATH" to file.path,
+              "SIZE" to file.size,
+              "VERSION" to file.version.take(8))
+        }
+      }
+      "export" -> {
+        if (targets.size < 2) throw IllegalArgumentException("Module ID and output path required.")
+        val file = File(targets[1])
+        file.parentFile?.mkdirs()
+        if (file.exists()) file.delete()
+        val pfd =
+            android.os.ParcelFileDescriptor.open(
+                file,
+                android.os.ParcelFileDescriptor.MODE_CREATE or
+                    android.os.ParcelFileDescriptor.MODE_TRUNCATE or
+                    android.os.ParcelFileDescriptor.MODE_WRITE_ONLY)
+        if (!org.commposed.daemon.data.ModuleDataStore.exportArchive(moduleId, userId, host, pfd)) {
+          file.delete()
+          throw IOException("Failed to export data for $moduleId")
+        }
+        "Exported $moduleId data (user $userId) to ${file.absolutePath}"
+      }
+      "import" -> {
+        if (targets.size < 2) throw IllegalArgumentException("Module ID and input path required.")
+        val file = File(targets[1])
+        if (!file.isFile) throw FileNotFoundException("Archive not found: ${file.absolutePath}")
+        val pfd =
+            android.os.ParcelFileDescriptor.open(
+                file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+        if (!org.commposed.daemon.data.ModuleDataStore.importArchive(moduleId, userId, host, pfd)) {
+          throw IOException("Failed to import data for $moduleId")
+        }
+        "Imported $moduleId data (user $userId) from ${file.absolutePath}"
+      }
+      else -> throw IllegalArgumentException("Unknown module-config action: ${request.action}")
     }
   }
 
